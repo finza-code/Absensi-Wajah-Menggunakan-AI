@@ -1,0 +1,6 @@
+{
+  "name": "Presensi Pintar AI - Web Absensi Siswa Face Recognition",
+  "description": "Aplikasi web absensi siswa berbasis AI Face Recognition dengan liveness detection, rekap kehadiran, dan ekspor laporan.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,65 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-mono: 'Inter', system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+}
+
+/* Custom SweetAlert2 Emerald Theme */
+div:where(.swal2-container) .swal2-popup {
+  border-radius: 1.25rem !important;
+  font-family: 'Inter', system-ui, -apple-system, sans-serif !important;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04) !important;
+  padding: 1.75rem !important;
+}
+
+div:where(.swal2-container) .swal2-title {
+  color: #064e3b !important;
+  font-weight: 700 !important;
+  font-size: 1.35rem !important;
+}
+
+div:where(.swal2-container) .swal2-html-container {
+  color: #334155 !important;
+  font-size: 0.95rem !important;
+}
+
+div:where(.swal2-container) button.swal2-confirm {
+  background: linear-gradient(135deg, #059669 0%, #047857 100%) !important;
+  border-radius: 0.75rem !important;
+  font-weight: 600 !important;
+  padding: 0.65rem 1.75rem !important;
+  box-shadow: 0 4px 6px -1px rgba(5, 150, 105, 0.25) !important;
+  transition: all 0.2s ease !important;
+}
+
+div:where(.swal2-container) button.swal2-confirm:hover {
+  background: linear-gradient(135deg, #047857 0%, #065f46 100%) !important;
+  transform: translateY(-1px) !important;
+}
+
+div:where(.swal2-container) button.swal2-cancel {
+  border-radius: 0.75rem !important;
+  font-weight: 600 !important;
+  padding: 0.65rem 1.5rem !important;
+}
+
+div:where(.swal2-container) .swal2-icon.swal2-success {
+  border-color: #10b981 !important;
+  color: #10b981 !important;
+}
+
+div:where(.swal2-container) .swal2-icon.swal2-success [class^='swal2-success-line'] {
+  background-color: #10b981 !important;
+}
+
+div:where(.swal2-container) .swal2-icon.swal2-success .swal2-success-ring {
+  border-color: rgba(16, 185, 129, 0.3) !important;
+}

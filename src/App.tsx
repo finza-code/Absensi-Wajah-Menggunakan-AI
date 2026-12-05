@@ -1,0 +1,277 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { Sidebar, NavTab } from './components/Sidebar.tsx';
+import { Navbar } from './components/Navbar.tsx';
+import { SettingsModal } from './components/SettingsModal.tsx';
+import { LoginPage } from './pages/LoginPage.tsx';
+import { DashboardPage } from './pages/DashboardPage.tsx';
+import { AbsensiPage } from './pages/AbsensiPage.tsx';
+import { DataSiswaPage } from './pages/DataSiswaPage.tsx';
+import { AkunSiswaPage } from './pages/AkunSiswaPage.tsx';
+import { RekapAbsensiPage } from './pages/RekapAbsensiPage.tsx';
+import { StudentPortalPage } from './pages/StudentPortalPage.tsx';
+import { User, Student, StudentSession, SystemSettings } from './types/index.ts';
+import { initFaceApi, isFaceApiReady } from './utils/faceRecognition.ts';
+
+type WebRoute = 'admin' | 'siswa' | 'login';
+
+function getRouteFromPathname(pathname: string): WebRoute {
+  if (pathname === '/siswa' || pathname.startsWith('/siswa/')) {
+    return 'siswa';
+  }
+  if (pathname === '/login' || pathname.startsWith('/login/')) {
+    return 'login';
+  }
+  return 'admin';
+}
+
+export default function App() {
+  const [route, setRoute] = useState<WebRoute>(() => {
+    const initialRoute = getRouteFromPathname(window.location.pathname);
+    if (
+      window.location.pathname === '/' ||
+      (!window.location.pathname.startsWith('/admin') && initialRoute === 'admin')
+    ) {
+      window.history.replaceState(null, '', '/admin');
+    }
+    return initialRoute;
+  });
+
+  // Separate Admin Session
+  const [currentUser, setCurrentUser] = useState<User | null>(() => {
+    const saved = localStorage.getItem('presensi_admin_user');
+    if (saved) {
+      try {
+        return JSON.parse(saved);
+      } catch {
+        return null;
+      }
+    }
+    // Default logged-in admin session preserved on /admin
+    return {
+      id: 1,
+      username: 'admin',
+      name: 'Administrator Sekolah',
+      role: 'admin',
+    };
+  });
+
+  // Separate Student Session
+  const [studentSession, setStudentSession] = useState<StudentSession | null>(() => {
+    const saved = localStorage.getItem('presensi_student_session');
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved) as StudentSession;
+        if (parsed && parsed.token && parsed.student) {
+          return parsed;
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  });
+
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [siswaSearchFilter, setSiswaSearchFilter] = useState<string>('');
+  const [akunSiswaSearchFilter, setAkunSiswaSearchFilter] = useState<string>('');
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [aiReady, setAiReady] = useState(false);
+
+  const handleOpenAkunSiswa = useCallback((searchNis?: string) => {
+    setAkunSiswaSearchFilter(searchNis ?? '');
+    setActiveTab('akun-siswa');
+  }, []);
+
+  const handleOpenDataSiswa = useCallback((searchNis?: string) => {
+    setSiswaSearchFilter(searchNis ?? '');
+    setActiveTab('siswa');
+  }, []);
+
+  const [settings, setSettings] = useState<SystemSettings>({
+    late_cutoff_time: '07:15',
+    school_name: 'SMK Negeri 1 Prestasi',
+    academic_year: '2026/2027',
+  });
+
+  // Sync URL popstate navigation (Back/Forward buttons)
+  useEffect(() => {
+    const handlePopState = () => {
+      setRoute(getRouteFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigateTo = useCallback((targetPath: '/admin' | '/siswa' | '/login') => {
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath);
+    }
+    setRoute(getRouteFromPathname(targetPath));
+  }, []);
+
+  // Fetch settings from API
+  const fetchSettings = async () => {
+    try {
+      const res = await fetch('/api/settings');
+      const data = await res.json();
+      if (data.success && data.settings) {
+        setSettings(data.settings);
+      }
+    } catch (err) {
+      console.warn('Could not load settings from server:', err);
+    }
+  };
+
+  useEffect(() => {
+    fetchSettings();
+    initFaceApi('/models')
+      .then(() => setAiReady(true))
+      .catch((err) => console.warn('Preloading face-api models failed:', err));
+  }, []);
+
+  // Admin auth handlers
+  const handleAdminLoginSuccess = useCallback(
+    (user: User) => {
+      setCurrentUser(user);
+      localStorage.setItem('presensi_admin_user', JSON.stringify(user));
+      navigateTo('/admin');
+    },
+    [navigateTo]
+  );
+
+  const handleAdminLogout = useCallback(() => {
+    setCurrentUser(null);
+    localStorage.removeItem('presensi_admin_user');
+    fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  }, []);
+
+  // Student auth handlers
+  const handleStudentLoginSuccess = useCallback(
+    (session: StudentSession) => {
+      setStudentSession(session);
+      localStorage.setItem('presensi_student_session', JSON.stringify(session));
+      navigateTo('/siswa');
+    },
+    [navigateTo]
+  );
+
+  const handleStudentUpdated = useCallback((updatedStudent: Student) => {
+    setStudentSession((prev) => {
+      if (!prev) return prev;
+      const next: StudentSession = {
+        ...prev,
+        student: updatedStudent,
+      };
+      localStorage.setItem('presensi_student_session', JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const handleStudentLogout = useCallback(() => {
+    setStudentSession(null);
+    localStorage.removeItem('presensi_student_session');
+  }, []);
+
+  // =========================================================================
+  // UNIFIED LOGIN PAGE (/login, or unauthenticated /admin or /siswa)
+  // =========================================================================
+  if (
+    route === 'login' ||
+    (route === 'siswa' && !studentSession) ||
+    (route === 'admin' && !currentUser)
+  ) {
+    return (
+      <LoginPage
+        settings={settings}
+        initialRole={route === 'siswa' ? 'siswa' : 'admin'}
+        onAdminLoginSuccess={handleAdminLoginSuccess}
+        onStudentLoginSuccess={handleStudentLoginSuccess}
+      />
+    );
+  }
+
+  // =========================================================================
+  // ROUTE: /siswa (DEDICATED STUDENT WEB ACCESS - NO ADMIN BUTTONS)
+  // =========================================================================
+  if (route === 'siswa' && studentSession) {
+    return (
+      <StudentPortalPage
+        settings={settings}
+        studentSession={studentSession}
+        onStudentUpdated={handleStudentUpdated}
+        onLogout={handleStudentLogout}
+      />
+    );
+  }
+
+  // =========================================================================
+  // ROUTE: /admin (ADMIN CONSOLE)
+  // =========================================================================
+  return (
+    <div className="min-h-screen bg-slate-50 flex">
+      {/* Fixed Sidebar */}
+      <Sidebar
+        activeTab={activeTab}
+        onTabChange={(tab) => {
+          if (tab === 'siswa') setSiswaSearchFilter('');
+          if (tab === 'akun-siswa') setAkunSiswaSearchFilter('');
+          setActiveTab(tab);
+        }}
+        onLogout={handleAdminLogout}
+        schoolName={settings.school_name}
+        isOpen={isSidebarOpen}
+        onClose={() => setIsSidebarOpen(false)}
+      />
+
+      {/* Main Content Area */}
+      <div className="flex-1 lg:pl-72 flex flex-col min-w-0 min-h-screen">
+        {/* Top Navbar */}
+        <Navbar
+          onOpenSidebar={() => setIsSidebarOpen(true)}
+          settings={settings}
+          onOpenSettings={() => setIsSettingsModalOpen(true)}
+          aiReady={aiReady || isFaceApiReady()}
+        />
+
+        {/* Dynamic Page Viewport */}
+        <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
+          {activeTab === 'dashboard' && (
+            <DashboardPage
+              onGoToAbsensi={() => setActiveTab('absensi')}
+              onGoToRekap={() => setActiveTab('rekap')}
+            />
+          )}
+
+          {activeTab === 'absensi' && (
+            <AbsensiPage lateCutoffTime={settings.late_cutoff_time || '07:15'} />
+          )}
+
+          {activeTab === 'siswa' && (
+            <DataSiswaPage
+              initialSearch={siswaSearchFilter}
+              onOpenAkunSiswa={handleOpenAkunSiswa}
+            />
+          )}
+
+          {activeTab === 'akun-siswa' && (
+            <AkunSiswaPage
+              initialSearch={akunSiswaSearchFilter}
+              onOpenDataSiswa={handleOpenDataSiswa}
+            />
+          )}
+
+          {activeTab === 'rekap' && <RekapAbsensiPage settings={settings} />}
+        </main>
+      </div>
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsModalOpen}
+        onClose={() => setIsSettingsModalOpen(false)}
+        settings={settings}
+        onSave={(newSettings) => setSettings(newSettings)}
+      />
+    </div>
+  );
+}
