@@ -62,10 +62,22 @@ export interface AttendanceRecord {
   photo_url?: string;
   date: string;
   time: string;
-  status: 'Hadir' | 'Terlambat' | 'Izin';
+  status: 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit';
   method: 'face' | 'manual';
   notes?: string;
   created_at?: string;
+}
+
+export interface HolidayEntry {
+  date: string; // YYYY-MM-DD
+  name: string;
+}
+
+export interface HolidayInfo {
+  isHoliday: boolean;
+  type: 'weekly' | 'custom' | null;
+  name: string;
+  blockAttendance: boolean;
 }
 
 export interface DashboardStats {
@@ -74,9 +86,11 @@ export interface DashboardStats {
   absent_today: number;
   late_today: number;
   permission_today: number;
+  sick_today?: number;
   attendance_percentage: number;
   late_cutoff_time: string;
   school_name: string;
+  today_holiday?: HolidayInfo;
 }
 
 export interface AttendanceTrendDay {
@@ -85,6 +99,7 @@ export interface AttendanceTrendDay {
   hadir: number;
   terlambat: number;
   izin: number;
+  sakit?: number;
   total: number;
 }
 
@@ -92,6 +107,9 @@ export interface SystemSettings {
   late_cutoff_time: string;
   school_name: string;
   academic_year: string;
+  weekly_holidays?: number[];
+  holidays?: HolidayEntry[];
+  block_attendance_on_holiday?: boolean;
 }
 
 export interface FaceDescriptorData {

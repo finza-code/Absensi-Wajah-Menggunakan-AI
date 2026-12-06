@@ -96,14 +96,14 @@ export const Navbar: React.FC<NavbarProps> = ({
           )}
         </div>
 
-        {/* Quick Settings Button */}
+        {/* Quick Settings & Backup Button */}
         <button
           onClick={onOpenSettings}
-          title="Pengaturan Batas Waktu Keterlambatan"
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:text-emerald-700 bg-slate-100 hover:bg-emerald-50 border border-slate-200 transition-colors"
+          title="Pengaturan Sistem, Jam Masuk, serta Backup & Restore Data"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700 hover:text-emerald-700 bg-slate-100 hover:bg-emerald-50 border border-slate-200 transition-colors cursor-pointer"
         >
           <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
-          <span className="hidden sm:inline">Pengaturan</span>
+          <span className="hidden sm:inline">Pengaturan &amp; Backup</span>
         </button>
       </div>
     </header>

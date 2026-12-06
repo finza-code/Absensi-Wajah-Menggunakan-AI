@@ -52,7 +52,7 @@ export function initDatabase() {
       student_id INTEGER NOT NULL,
       date TEXT NOT NULL,
       time TEXT NOT NULL,
-      status TEXT NOT NULL CHECK(status IN ('Hadir', 'Terlambat', 'Izin')),
+      status TEXT NOT NULL CHECK(status IN ('Hadir', 'Terlambat', 'Izin', 'Sakit')),
       method TEXT NOT NULL CHECK(method IN ('face', 'manual')) DEFAULT 'face',
       notes TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -78,6 +78,36 @@ export function initDatabase() {
       FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
     );
   `);
+
+  // Ensure attendances CHECK constraint allows 'Sakit' on pre-existing databases
+  const attendancesSchemaRow = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'attendances'")
+    .get() as { sql?: string } | undefined;
+  if (attendancesSchemaRow?.sql && !attendancesSchemaRow.sql.includes("'Sakit'")) {
+    db.pragma('foreign_keys = OFF');
+    const migrateAttendances = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE attendances_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          student_id INTEGER NOT NULL,
+          date TEXT NOT NULL,
+          time TEXT NOT NULL,
+          status TEXT NOT NULL CHECK(status IN ('Hadir', 'Terlambat', 'Izin', 'Sakit')),
+          method TEXT NOT NULL CHECK(method IN ('face', 'manual')) DEFAULT 'face',
+          notes TEXT,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(student_id, date),
+          FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE
+        );
+        INSERT INTO attendances_new (id, student_id, date, time, status, method, notes, created_at)
+        SELECT id, student_id, date, time, status, method, notes, created_at FROM attendances;
+        DROP TABLE attendances;
+        ALTER TABLE attendances_new RENAME TO attendances;
+      `);
+    });
+    migrateAttendances();
+    db.pragma('foreign_keys = ON');
+  }
 
   // Ensure password_hash column exists on pre-existing databases (legacy compatibility)
   const studentColumns = db.prepare('PRAGMA table_info(students)').all() as { name: string }[];
@@ -108,4 +138,7 @@ export function initDatabase() {
   insertSetting.run('late_cutoff_time', '07:15', 'Batas jam masuk sekolah, setelah jam ini dianggap Terlambat');
   insertSetting.run('school_name', 'SMK Negeri 1 Prestasi', 'Nama lembaga sekolah');
   insertSetting.run('academic_year', '2026/2027', 'Tahun ajaran');
+  insertSetting.run('weekly_holidays', '[]', 'Daftar hari libur rutin mingguan (0=Minggu s/d 6=Sabtu)');
+  insertSetting.run('holidays', '[]', 'Daftar tanggal libur nasional/khusus sekolah');
+  insertSetting.run('block_attendance_on_holiday', 'true', 'Kunci pencatatan presensi saat hari libur');
 }

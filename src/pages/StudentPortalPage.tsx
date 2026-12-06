@@ -21,6 +21,9 @@ import {
   ArrowRight,
   ArrowLeft,
   CalendarDays,
+  HeartPulse,
+  CalendarOff,
+  Lock,
 } from 'lucide-react';
 import {
   initFaceApi,
@@ -42,7 +45,15 @@ import {
 } from '../utils/sweetalert.ts';
 import { StudentSidebar, StudentNavTab } from '../components/StudentSidebar.tsx';
 import { StudentNavbar } from '../components/StudentNavbar.tsx';
-import { AttendanceRecord, Student, StudentSession, SystemSettings } from '../types/index.ts';
+import {
+  AttendanceRecord,
+  HolidayInfo,
+  Student,
+  StudentSession,
+  SystemSettings,
+} from '../types/index.ts';
+import { getHolidayInfoForDate, formatIndonesianShortDate } from '../utils/holidays.ts';
+import { getWIBDateString } from '../utils/timezone.ts';
 
 interface StudentPortalPageProps {
   settings: SystemSettings;
@@ -55,6 +66,7 @@ interface StudentPortalSummary {
   total_hadir: number;
   total_terlambat: number;
   total_izin: number;
+  total_sakit?: number;
   total_records: number;
   on_time_rate: number;
 }
@@ -64,6 +76,7 @@ interface StudentPortalPayload {
   descriptors: number[][];
   todayDate: string;
   todayAttendance: AttendanceRecord | null;
+  todayHoliday?: HolidayInfo;
   summary: StudentPortalSummary;
   attendances: AttendanceRecord[];
 }
@@ -256,7 +269,20 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
     }
   }, [resetLivenessState]);
 
+  const activeTodayDate = portalData?.todayDate || getWIBDateString();
+  const activeHoliday: HolidayInfo =
+    portalData?.todayHoliday ?? getHolidayInfoForDate(activeTodayDate, settings);
+  const isAttendanceLocked = activeHoliday.isHoliday && activeHoliday.blockAttendance;
+
   const startCamera = async () => {
+    if (isAttendanceLocked) {
+      await showError(
+        'Hari Libur Sekolah',
+        `Hari ini (${formatIndonesianShortDate(activeTodayDate)}) adalah ${activeHoliday.name}. Absensi wajah mandiri sedang ditutup.`
+      );
+      return;
+    }
+
     setCameraError(null);
     if (studentDescriptorsRef.current.length === 0) {
       await showError(
@@ -292,12 +318,12 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
     }
   };
 
-  // Stop camera automatically when leaving Absensi tab
+  // Stop camera automatically when leaving Absensi tab or when holiday lock becomes active
   useEffect(() => {
-    if (activeTab !== 'absensi' && cameraActive) {
+    if ((activeTab !== 'absensi' || isAttendanceLocked) && cameraActive) {
       stopCamera();
     }
-  }, [activeTab, cameraActive, stopCamera]);
+  }, [activeTab, isAttendanceLocked, cameraActive, stopCamera]);
 
   const autoSubmitAttendance = useCallback(
     async (student: Student) => {
@@ -318,7 +344,14 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
         const data = await res.json();
 
-        if (res.status === 409 || data.isDuplicate) {
+        if (res.status === 403 || data.isHoliday) {
+          if (soundEnabledRef.current) playAttendanceSound(true);
+          await fetchAuthenticatedPortal(true);
+          await showError(
+            'Hari Libur Sekolah',
+            data.message || 'Absensi ditutup karena hari ini merupakan hari libur.'
+          );
+        } else if (res.status === 409 || data.isDuplicate) {
           if (soundEnabledRef.current) playAttendanceSound(true);
           await fetchAuthenticatedPortal(true);
           await showDuplicateAlert(
@@ -516,7 +549,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   // =========================================================================
   // VIEW 3: FILTERS & CHANGE PASSWORD STATE
   // =========================================================================
-  const [statusFilter, setStatusFilter] = useState<'Semua' | 'Hadir' | 'Terlambat' | 'Izin'>('Semua');
+  const [statusFilter, setStatusFilter] = useState<'Semua' | 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit'>('Semua');
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [searchNotes, setSearchNotes] = useState<string>('');
 
@@ -710,6 +743,36 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 </div>
               )}
 
+              {activeHoliday.isHoliday && (
+                <section
+                  aria-label="Informasi hari libur sekolah"
+                  className="p-4 sm:p-5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-3.5">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0">
+                      <CalendarOff className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-amber-950">
+                        Hari Libur Sekolah: {activeHoliday.name}
+                      </h2>
+                      <p className="text-xs text-amber-900 mt-0.5 leading-relaxed">
+                        {formatIndonesianShortDate(activeTodayDate)} ·{' '}
+                        {isAttendanceLocked
+                          ? 'Absensi wajah mandiri sedang ditutup sesuai jadwal hari libur sekolah.'
+                          : 'Hari ini terdaftar sebagai hari libur sekolah.'}
+                      </p>
+                    </div>
+                  </div>
+                  {isAttendanceLocked && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-200 text-xs font-bold text-amber-900 shrink-0 self-start sm:self-center">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Absensi Ditutup</span>
+                    </span>
+                  )}
+                </section>
+              )}
+
               {/* Today's Check-In Status Card */}
               <section className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-5">
                 <div className="flex items-start gap-4">
@@ -720,7 +783,11 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                           ? 'bg-amber-50 border-amber-200 text-amber-700'
                           : todayAttendance.status === 'Izin'
                           ? 'bg-blue-50 border-blue-200 text-blue-700'
+                          : todayAttendance.status === 'Sakit'
+                          ? 'bg-violet-50 border-violet-200 text-violet-700'
                           : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : isAttendanceLocked
+                        ? 'bg-amber-50 border-amber-200 text-amber-700'
                         : 'bg-rose-50 border-rose-200 text-rose-700'
                     }`}
                   >
@@ -729,9 +796,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         <ClockAlert className="w-6 h-6" />
                       ) : todayAttendance.status === 'Izin' ? (
                         <AlertTriangle className="w-6 h-6" />
+                      ) : todayAttendance.status === 'Sakit' ? (
+                        <HeartPulse className="w-6 h-6" />
                       ) : (
                         <CheckCircle2 className="w-6 h-6" />
                       )
+                    ) : isAttendanceLocked ? (
+                      <CalendarOff className="w-6 h-6" />
                     ) : (
                       <CalendarDays className="w-6 h-6" />
                     )}
@@ -753,6 +824,15 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                             {todayAttendance.time} WIB
                           </span>{' '}
                           melalui {todayAttendance.method === 'face' ? 'AI Wajah' : 'Manual'}.
+                        </p>
+                      </>
+                    ) : isAttendanceLocked ? (
+                      <>
+                        <h2 className="text-lg sm:text-xl font-bold text-slate-900 mt-1">
+                          Hari Libur Sekolah
+                        </h2>
+                        <p className="text-xs text-slate-500 mt-1">
+                          {activeHoliday.name} · Tidak ada kewajiban absensi hari ini.
                         </p>
                       </>
                     ) : (
@@ -782,6 +862,11 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                       <span>Lihat Detail Profil</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
+                  ) : isAttendanceLocked ? (
+                    <span className="px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold inline-flex items-center gap-2">
+                      <Lock className="w-4 h-4" />
+                      <span>Absensi Ditutup</span>
+                    </span>
                   ) : (
                     <button
                       type="button"
@@ -816,11 +901,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 </div>
 
                 <div className="p-5 rounded-2xl bg-white border border-slate-200">
-                  <p className="text-xs font-semibold text-slate-500">Izin</p>
+                  <p className="text-xs font-semibold text-slate-500">Izin &amp; Sakit</p>
                   <p className="text-2xl font-bold text-blue-700 font-mono tabular-nums mt-1.5">
-                    {portalData?.summary.total_izin ?? 0}
+                    {(portalData?.summary.total_izin ?? 0) + (portalData?.summary.total_sakit ?? 0)}
                   </p>
-                  <p className="text-xs text-slate-400 mt-1">Dispensasi / surat izin</p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Izin: {portalData?.summary.total_izin ?? 0} · Sakit: {portalData?.summary.total_sakit ?? 0}
+                  </p>
                 </div>
 
                 <div className="p-5 rounded-2xl bg-white border border-slate-200">
@@ -884,6 +971,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         recentOwnAttendances.map((rec, idx) => {
                           const isLate = rec.status === 'Terlambat';
                           const isIzin = rec.status === 'Izin';
+                          const isSakit = rec.status === 'Sakit';
                           return (
                             <tr key={rec.id} className="hover:bg-slate-50 transition-colors">
                               <td className="py-2.5 px-4 text-center font-mono tabular-nums text-slate-400">
@@ -902,6 +990,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                                       ? 'text-amber-700'
                                       : isIzin
                                       ? 'text-blue-700'
+                                      : isSakit
+                                      ? 'text-violet-700'
                                       : 'text-emerald-700'
                                   }`}
                                 >
@@ -909,6 +999,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                                     <ClockAlert className="w-3.5 h-3.5" />
                                   ) : isIzin ? (
                                     <AlertTriangle className="w-3.5 h-3.5" />
+                                  ) : isSakit ? (
+                                    <HeartPulse className="w-3.5 h-3.5" />
                                   ) : (
                                     <CheckCircle2 className="w-3.5 h-3.5" />
                                   )}
@@ -945,6 +1037,33 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   Kamera akan mencocokkan wajah dengan akun <span className="font-semibold text-slate-700">{activeStudent.name}</span> (<span className="font-mono">NIS {activeStudent.nis}</span>) serta memverifikasi 2 tantangan gerakan acak.
                 </p>
               </div>
+
+              {activeHoliday.isHoliday && (
+                <div className="p-4 sm:p-5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0">
+                      <CalendarOff className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-sm font-bold text-amber-950">
+                        Hari Libur Sekolah: {activeHoliday.name}
+                      </h2>
+                      <p className="text-xs text-amber-900 mt-0.5">
+                        {formatIndonesianShortDate(activeTodayDate)} ·{' '}
+                        {isAttendanceLocked
+                          ? 'Kamera absensi mandiri ditutup karena hari ini adalah hari libur sekolah.'
+                          : 'Hari ini adalah hari libur terjadwal.'}
+                      </p>
+                    </div>
+                  </div>
+                  {isAttendanceLocked && (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-200 text-xs font-bold text-amber-900 shrink-0 self-start sm:self-center">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Terkunci</span>
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
                 {/* Left: Camera Viewport (7 cols) */}
@@ -986,11 +1105,17 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         <button
                           type="button"
                           onClick={startCamera}
-                          disabled={modelLoading || portalLoading}
+                          disabled={modelLoading || portalLoading || isAttendanceLocked}
                           className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                         >
-                          <Camera className="w-4 h-4" />
-                          <span>{modelLoading ? 'Menyiapkan AI...' : 'Nyalakan Kamera'}</span>
+                          {isAttendanceLocked ? <Lock className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
+                          <span>
+                            {isAttendanceLocked
+                              ? 'Terkunci (Libur)'
+                              : modelLoading
+                              ? 'Menyiapkan AI...'
+                              : 'Nyalakan Kamera'}
+                          </span>
                         </button>
                       )}
                     </div>
@@ -1026,21 +1151,31 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                     {!cameraActive && (
                       <div className="text-center p-6 max-w-sm">
                         <div className="w-14 h-14 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center mx-auto mb-3 text-emerald-400">
-                          <ScanFace className="w-7 h-7" />
+                          {isAttendanceLocked ? (
+                            <CalendarOff className="w-7 h-7 text-amber-400" />
+                          ) : (
+                            <ScanFace className="w-7 h-7" />
+                          )}
                         </div>
                         <h3 className="text-base font-bold text-white">
-                          Kamera Siap Memindai
+                          {isAttendanceLocked
+                            ? `Absensi Ditutup · ${activeHoliday.name}`
+                            : 'Kamera Siap Memindai'}
                         </h3>
                         <p className="text-xs text-slate-300 mt-1.5 mb-4 leading-relaxed">
-                          Nyalakan kamera, posisikan wajah Anda dengan jelas, lalu ikuti 2 tantangan gerakan acak untuk mencatat presensi hari ini.
+                          {isAttendanceLocked
+                            ? 'Hari ini merupakan hari libur sekolah yang dijadwalkan sehingga kamera absensi dikunci.'
+                            : 'Nyalakan kamera, posisikan wajah Anda dengan jelas, lalu ikuti 2 tantangan gerakan acak untuk mencatat presensi hari ini.'}
                         </p>
                         <button
                           type="button"
                           onClick={startCamera}
-                          disabled={modelLoading || portalLoading || faceCount === 0}
+                          disabled={modelLoading || portalLoading || faceCount === 0 || isAttendanceLocked}
                           className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs transition-colors disabled:opacity-50 cursor-pointer"
                         >
-                          {modelLoading
+                          {isAttendanceLocked
+                            ? 'Absensi Ditutup (Hari Libur)'
+                            : modelLoading
                             ? 'Menyiapkan Modul AI...'
                             : faceCount === 0
                             ? 'Wajah Belum Terdaftar'
@@ -1171,6 +1306,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                                   ? 'text-amber-700'
                                   : todayAttendance.status === 'Izin'
                                   ? 'text-blue-700'
+                                  : todayAttendance.status === 'Sakit'
+                                  ? 'text-violet-700'
                                   : 'text-emerald-700'
                               }`}
                             >
@@ -1178,6 +1315,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                                 <ClockAlert className="w-3.5 h-3.5" />
                               ) : todayAttendance.status === 'Izin' ? (
                                 <AlertTriangle className="w-3.5 h-3.5" />
+                              ) : todayAttendance.status === 'Sakit' ? (
+                                <HeartPulse className="w-3.5 h-3.5" />
                               ) : (
                                 <CheckCircle2 className="w-3.5 h-3.5" />
                               )}
@@ -1187,6 +1326,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                               {todayAttendance.time} WIB
                             </p>
                           </>
+                        ) : isAttendanceLocked ? (
+                          <p className="text-xs font-bold text-amber-800">Hari Libur</p>
                         ) : (
                           <p className="text-xs font-bold text-rose-700">Belum Absen</p>
                         )}
@@ -1208,6 +1349,10 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                               Menyimpan data absensi dan memverifikasi waktu kedatangan.
                             </p>
                           </div>
+                        </div>
+                      ) : isAttendanceLocked ? (
+                        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                          Absensi wajah mandiri sedang dikunci karena hari ini adalah <b>{activeHoliday.name}</b>.
                         </div>
                       ) : !cameraActive ? (
                         <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
@@ -1263,6 +1408,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                           {recentOwnAttendances.map((rec) => {
                             const isLate = rec.status === 'Terlambat';
                             const isIzin = rec.status === 'Izin';
+                            const isSakit = rec.status === 'Sakit';
                             return (
                               <div
                                 key={rec.id}
@@ -1284,6 +1430,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                                         ? 'text-amber-700'
                                         : isIzin
                                         ? 'text-blue-700'
+                                        : isSakit
+                                        ? 'text-violet-700'
                                         : 'text-emerald-700'
                                     }`}
                                   >
@@ -1291,6 +1439,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                                       <ClockAlert className="w-3 h-3" />
                                     ) : isIzin ? (
                                       <AlertTriangle className="w-3 h-3" />
+                                    ) : isSakit ? (
+                                      <HeartPulse className="w-3 h-3" />
                                     ) : (
                                       <CheckCircle2 className="w-3 h-3" />
                                     )}
@@ -1388,6 +1538,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                             ? 'text-amber-700'
                             : todayAttendance.status === 'Izin'
                             ? 'text-blue-700'
+                            : todayAttendance.status === 'Sakit'
+                            ? 'text-violet-700'
                             : 'text-emerald-700'
                         }`}
                       >
@@ -1395,6 +1547,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                           <ClockAlert className="w-4 h-4" />
                         ) : todayAttendance.status === 'Izin' ? (
                           <AlertTriangle className="w-4 h-4" />
+                        ) : todayAttendance.status === 'Sakit' ? (
+                          <HeartPulse className="w-4 h-4" />
                         ) : (
                           <CheckCircle2 className="w-4 h-4" />
                         )}
@@ -1405,6 +1559,10 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                           </span>
                         </span>
                       </span>
+                    ) : isAttendanceLocked ? (
+                      <span className="font-bold text-sm text-amber-800 block mt-0.5">
+                        Hari Libur ({activeHoliday.name})
+                      </span>
                     ) : (
                       <span className="font-bold text-sm text-rose-700 block mt-0.5">
                         Belum Absen Hari Ini
@@ -1412,7 +1570,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                     )}
                   </div>
 
-                  {!todayAttendance && (
+                  {!todayAttendance && !isAttendanceLocked && (
                     <button
                       type="button"
                       onClick={() => setActiveTab('absensi')}
@@ -1448,7 +1606,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
                   <div className="flex flex-wrap items-center gap-3">
                     <div className="inline-flex p-1 rounded-lg bg-slate-100 border border-slate-200">
-                      {(['Semua', 'Hadir', 'Terlambat', 'Izin'] as const).map((statusOption) => (
+                      {(['Semua', 'Hadir', 'Terlambat', 'Izin', 'Sakit'] as const).map((statusOption) => (
                         <button
                           key={statusOption}
                           type="button"
@@ -1529,6 +1687,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         filteredAttendances.map((rec, idx) => {
                           const isLate = rec.status === 'Terlambat';
                           const isIzin = rec.status === 'Izin';
+                          const isSakit = rec.status === 'Sakit';
                           return (
                             <tr key={rec.id} className="hover:bg-slate-50 transition-colors">
                               <td className="py-2.5 px-4 text-center font-mono tabular-nums text-slate-400">
@@ -1547,6 +1706,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                                       ? 'text-amber-700'
                                       : isIzin
                                       ? 'text-blue-700'
+                                      : isSakit
+                                      ? 'text-violet-700'
                                       : 'text-emerald-700'
                                   }`}
                                 >
@@ -1554,6 +1715,8 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                                     <ClockAlert className="w-3.5 h-3.5" />
                                   ) : isIzin ? (
                                     <AlertTriangle className="w-3.5 h-3.5" />
+                                  ) : isSakit ? (
+                                    <HeartPulse className="w-3.5 h-3.5" />
                                   ) : (
                                     <CheckCircle2 className="w-3.5 h-3.5" />
                                   )}

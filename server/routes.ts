@@ -3,6 +3,20 @@ import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { db } from './db.js';
 import { getWIBDateString, getWIBTimeString, getWIBDayInfo } from './timezone.js';
+import {
+  parseSettingsFromRows,
+  parseWeeklyHolidays,
+  parseHolidayEntries,
+  parseBlockOnHoliday,
+  checkDateHoliday,
+} from './holidayUtils.js';
+import {
+  checkSupabaseStatus,
+  isSupabaseActive,
+  invalidateSupabaseStatusCache,
+  getSupabaseSchemaSql,
+} from './supabase.js';
+import * as supabaseStore from './supabaseStore.js';
 
 export const apiRouter = Router();
 
@@ -57,14 +71,74 @@ function verifyStudentToken(authHeader?: string): { student_id: number; nis: str
   }
 }
 
-// Middleware: Parse JSON
-apiRouter.use(express.json({ limit: '10mb' }));
+// Middleware: Parse JSON (increased limit to support full backup/restore payloads)
+apiRouter.use(express.json({ limit: '25mb' }));
+
+async function sendStoreResult(
+  res: Response,
+  task: () => Promise<supabaseStore.StoreResult>
+): Promise<void> {
+  try {
+    const result = await task();
+    res.status(result.statusCode).json(result.body);
+  } catch (err: unknown) {
+    const msg =
+      err instanceof Error ? err.message : 'Terjadi kesalahan saat mengakses database Supabase.';
+    res.status(500).json({ success: false, message: msg });
+  }
+}
+
+// ==========================================
+// 0. SUPABASE CONNECTION & MIGRATION
+// ==========================================
+apiRouter.get('/supabase/status', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const status = await checkSupabaseStatus(forceRefresh);
+    res.json({
+      success: true,
+      status,
+      schemaSql: status.tablesReady ? '' : getSupabaseSchemaSql(),
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Gagal memeriksa koneksi Supabase.';
+    res.status(500).json({ success: false, message: msg });
+  }
+});
+
+apiRouter.post('/supabase/sync', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    invalidateSupabaseStatusCache();
+    const status = await checkSupabaseStatus(true);
+    if (!status.tablesReady) {
+      res.status(400).json({
+        success: false,
+        message:
+          'Tabel di Supabase belum tersedia. Jalankan script supabase_schema.sql di SQL Editor Supabase terlebih dahulu.',
+        status,
+      });
+      return;
+    }
+
+    const result = await supabaseStore.syncSqliteToSupabase(db);
+    res.status(result.statusCode).json(result.body);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan database ke Supabase.';
+    res.status(500).json({ success: false, message: msg });
+  }
+});
 
 // ==========================================
 // 1. AUTHENTICATION (ADMIN ONLY)
 // ==========================================
-apiRouter.post('/auth/login', (req: Request, res: Response): void => {
+apiRouter.post('/auth/login', async (req: Request, res: Response): Promise<void> => {
   const { username, password } = req.body;
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseAuthLogin(String(username || ''), String(password || ''))
+    );
+    return;
+  }
   if (!username || !password) {
     res.status(400).json({ success: false, message: 'Username dan password wajib diisi.' });
     return;
@@ -106,7 +180,11 @@ apiRouter.post('/auth/logout', (_req: Request, res: Response) => {
   res.json({ success: true, message: 'Logout berhasil.' });
 });
 
-apiRouter.get('/auth/me', (_req: Request, res: Response) => {
+apiRouter.get('/auth/me', async (_req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseAuthMe());
+    return;
+  }
   const user = db.prepare('SELECT id, username, name, role FROM users LIMIT 1').get() as {
     id: number;
     username: string;
@@ -119,21 +197,38 @@ apiRouter.get('/auth/me', (_req: Request, res: Response) => {
 // ==========================================
 // 2. SETTINGS
 // ==========================================
-apiRouter.get('/settings', (_req: Request, res: Response) => {
-  const rows = db.prepare('SELECT key_name, value FROM settings').all() as { key_name: string; value: string }[];
-  const settings: Record<string, string> = {
-    late_cutoff_time: '07:15',
-    school_name: 'SMK Negeri 1 Prestasi',
-    academic_year: '2026/2027'
-  };
-  for (const row of rows) {
-    settings[row.key_name] = row.value;
+apiRouter.get('/settings', async (_req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseGetSettings());
+    return;
   }
+  const rows = db.prepare('SELECT key_name, value FROM settings').all() as { key_name: string; value: string }[];
+  const settings = parseSettingsFromRows(rows);
   res.json({ success: true, settings });
 });
 
-apiRouter.put('/settings', (req: Request, res: Response): void => {
-  const { late_cutoff_time, school_name, academic_year } = req.body;
+apiRouter.put('/settings', async (req: Request, res: Response): Promise<void> => {
+  const {
+    late_cutoff_time,
+    school_name,
+    academic_year,
+    weekly_holidays,
+    holidays,
+    block_attendance_on_holiday,
+  } = req.body;
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseUpdateSettings({
+        late_cutoff_time,
+        school_name,
+        academic_year,
+        weekly_holidays,
+        holidays,
+        block_attendance_on_holiday,
+      })
+    );
+    return;
+  }
   const updateStmt = db.prepare(`
     INSERT INTO settings (key_name, value) VALUES (?, ?)
     ON CONFLICT(key_name) DO UPDATE SET value = excluded.value
@@ -142,15 +237,38 @@ apiRouter.put('/settings', (req: Request, res: Response): void => {
   if (late_cutoff_time) updateStmt.run('late_cutoff_time', late_cutoff_time);
   if (school_name) updateStmt.run('school_name', school_name);
   if (academic_year) updateStmt.run('academic_year', academic_year);
+  if (weekly_holidays !== undefined) {
+    updateStmt.run('weekly_holidays', JSON.stringify(parseWeeklyHolidays(weekly_holidays)));
+  }
+  if (holidays !== undefined) {
+    updateStmt.run('holidays', JSON.stringify(parseHolidayEntries(holidays)));
+  }
+  if (block_attendance_on_holiday !== undefined) {
+    updateStmt.run(
+      'block_attendance_on_holiday',
+      parseBlockOnHoliday(block_attendance_on_holiday) ? 'true' : 'false'
+    );
+  }
 
-  res.json({ success: true, message: 'Pengaturan berhasil diperbarui.' });
+  const rows = db.prepare('SELECT key_name, value FROM settings').all() as { key_name: string; value: string }[];
+  const settings = parseSettingsFromRows(rows);
+  res.json({ success: true, message: 'Pengaturan berhasil diperbarui.', settings });
 });
 
 // ==========================================
 // 3. DATA SISWA (STUDENTS CRUD & DESCRIPTORS)
 // ==========================================
-apiRouter.get('/students', (req: Request, res: Response) => {
+apiRouter.get('/students', async (req: Request, res: Response): Promise<void> => {
   const { q, class_name } = req.query;
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseListStudents({
+        q: q ? String(q) : undefined,
+        class_name: class_name ? String(class_name) : undefined,
+      })
+    );
+    return;
+  }
   let sql = `
     SELECT 
       s.id, s.nis, s.name, s.gender, s.class_name, s.photo_url, s.phone, s.address, s.created_at,
@@ -195,7 +313,11 @@ apiRouter.get('/students', (req: Request, res: Response) => {
 });
 
 // Returns student list with their face descriptors for browser face recognition matcher
-apiRouter.get('/students/descriptors', (_req: Request, res: Response) => {
+apiRouter.get('/students/descriptors', async (_req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseGetStudentDescriptors());
+    return;
+  }
   const students = db.prepare(`
     SELECT s.id, s.nis, s.name, s.gender, s.class_name, s.photo_url
     FROM students s
@@ -239,7 +361,11 @@ apiRouter.get('/students/descriptors', (_req: Request, res: Response) => {
   res.json({ success: true, data: descriptorsData });
 });
 
-apiRouter.get('/students/:id', (req: Request, res: Response): void => {
+apiRouter.get('/students/:id', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseGetStudentById(String(req.params.id)));
+    return;
+  }
   const student = db.prepare(`
     SELECT 
       s.id, s.nis, s.name, s.gender, s.class_name, s.photo_url, s.phone, s.address, s.created_at,
@@ -270,7 +396,11 @@ apiRouter.get('/students/:id', (req: Request, res: Response): void => {
   res.json({ success: true, student, recentAttendances });
 });
 
-apiRouter.post('/students', (req: Request, res: Response): void => {
+apiRouter.post('/students', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseCreateStudent(req.body || {}));
+    return;
+  }
   const {
     nis,
     name,
@@ -382,7 +512,13 @@ apiRouter.post('/students', (req: Request, res: Response): void => {
   });
 });
 
-apiRouter.put('/students/:id', (req: Request, res: Response): void => {
+apiRouter.put('/students/:id', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseUpdateStudent(String(req.params.id), req.body || {})
+    );
+    return;
+  }
   const { nis, name, gender, class_name, photo_url, phone, address } = req.body;
   const id = req.params.id;
 
@@ -423,7 +559,11 @@ apiRouter.put('/students/:id', (req: Request, res: Response): void => {
   res.json({ success: true, message: 'Data siswa berhasil diperbarui.' });
 });
 
-apiRouter.delete('/students/:id', (req: Request, res: Response): void => {
+apiRouter.delete('/students/:id', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseDeleteStudent(String(req.params.id)));
+    return;
+  }
   const id = req.params.id;
   const deleteStudent = db.prepare('DELETE FROM students WHERE id = ?');
   const result = deleteStudent.run(id);
@@ -436,8 +576,177 @@ apiRouter.delete('/students/:id', (req: Request, res: Response): void => {
   res.json({ success: true, message: 'Data siswa dan seluruh relasi riwayat berhasil dihapus.' });
 });
 
+// Bulk import students without face data (.xlsx / .csv parsed rows)
+apiRouter.post('/students/import', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseImportStudents(req.body || {}));
+    return;
+  }
+  const { rows, create_accounts = false } = req.body || {};
+
+  if (!Array.isArray(rows) || rows.length === 0) {
+    res.status(400).json({
+      success: false,
+      message: 'Data siswa yang diimpor kosong atau tidak valid.',
+    });
+    return;
+  }
+
+  const normalizeGender = (val: unknown): 'L' | 'P' | null => {
+    const raw = String(val ?? '').trim().toLowerCase();
+    if (['l', 'laki-laki', 'laki', 'lk', 'male', 'm', 'pria'].includes(raw)) return 'L';
+    if (['p', 'perempuan', 'pr', 'wanita', 'female', 'f'].includes(raw)) return 'P';
+    return null;
+  };
+
+  const existingNisSet = new Set(
+    (db.prepare('SELECT nis FROM students').all() as { nis: string }[]).map((r) =>
+      r.nis.trim().toLowerCase()
+    )
+  );
+  const existingUsernameSet = new Set(
+    (db.prepare('SELECT username FROM student_accounts').all() as { username: string }[]).map((r) =>
+      r.username.trim().toLowerCase()
+    )
+  );
+
+  const seenImportNis = new Set<string>();
+  const validEntries: Array<{
+    nis: string;
+    name: string;
+    gender: 'L' | 'P';
+    class_name: string;
+    phone: string | null;
+    address: string | null;
+  }> = [];
+  const skippedItems: Array<{ nis: string; name: string; reason: string }> = [];
+  const errors: Array<{ row: number; reason: string }> = [];
+
+  rows.forEach((rawRow: Record<string, unknown>, index: number) => {
+    const rowNumber = index + 1;
+    const nis = String(rawRow?.nis ?? '').trim();
+    const name = String(rawRow?.name ?? '').trim();
+    const className = String(rawRow?.class_name ?? '').trim();
+    const gender = normalizeGender(rawRow?.gender);
+    const phone = String(rawRow?.phone ?? '').trim() || null;
+    const address = String(rawRow?.address ?? '').trim() || null;
+
+    if (!nis || !name || !className || !gender) {
+      const missing: string[] = [];
+      if (!nis) missing.push('NIS');
+      if (!name) missing.push('Nama');
+      if (!gender) missing.push('Jenis Kelamin (L/P)');
+      if (!className) missing.push('Kelas');
+      errors.push({
+        row: rowNumber,
+        reason: `Kolom wajib tidak valid: ${missing.join(', ')}`,
+      });
+      return;
+    }
+
+    const nisKey = nis.toLowerCase();
+    if (existingNisSet.has(nisKey)) {
+      skippedItems.push({ nis, name, reason: 'NIS sudah terdaftar di database' });
+      return;
+    }
+    if (seenImportNis.has(nisKey)) {
+      skippedItems.push({ nis, name, reason: 'NIS duplikat di dalam file impor' });
+      return;
+    }
+
+    seenImportNis.add(nisKey);
+    validEntries.push({
+      nis,
+      name,
+      gender,
+      class_name: className,
+      phone,
+      address,
+    });
+  });
+
+  if (validEntries.length === 0) {
+    res.status(400).json({
+      success: false,
+      message:
+        skippedItems.length > 0
+          ? 'Semua data siswa pada file sudah terdaftar atau duplikat.'
+          : 'Tidak ada baris data siswa yang valid untuk diimpor.',
+      imported_count: 0,
+      skipped_count: skippedItems.length,
+      accounts_created_count: 0,
+      skipped_items: skippedItems,
+      errors,
+    });
+    return;
+  }
+
+  const shouldCreateAccounts = Boolean(create_accounts);
+  const defaultPasswordHash = shouldCreateAccounts
+    ? bcrypt.hashSync(DEFAULT_STUDENT_PASSWORD, 10)
+    : '';
+
+  const runImportTx = db.transaction(() => {
+    const insertStudent = db.prepare(`
+      INSERT INTO students (nis, name, gender, class_name, photo_url, phone, address)
+      VALUES (?, ?, ?, ?, NULL, ?, ?)
+    `);
+    const insertAccount = db.prepare(`
+      INSERT INTO student_accounts (student_id, username, password_hash, is_active)
+      VALUES (?, ?, ?, 1)
+    `);
+
+    let importedCount = 0;
+    let accountsCreatedCount = 0;
+
+    for (const entry of validEntries) {
+      const result = insertStudent.run(
+        entry.nis,
+        entry.name,
+        entry.gender,
+        entry.class_name,
+        entry.phone,
+        entry.address
+      );
+      importedCount += 1;
+
+      if (shouldCreateAccounts) {
+        const usernameKey = entry.nis.toLowerCase();
+        if (!existingUsernameSet.has(usernameKey)) {
+          insertAccount.run(result.lastInsertRowid, entry.nis, defaultPasswordHash);
+          existingUsernameSet.add(usernameKey);
+          accountsCreatedCount += 1;
+        }
+      }
+    }
+
+    return { importedCount, accountsCreatedCount };
+  });
+
+  const { importedCount, accountsCreatedCount } = runImportTx();
+
+  res.status(201).json({
+    success: true,
+    message:
+      `${importedCount} data siswa berhasil diimpor` +
+      (shouldCreateAccounts ? ` (${accountsCreatedCount} akun login dibuat)` : '') +
+      (skippedItems.length > 0 ? `, ${skippedItems.length} duplikat dilewati.` : '.'),
+    imported_count: importedCount,
+    skipped_count: skippedItems.length,
+    accounts_created_count: accountsCreatedCount,
+    skipped_items: skippedItems,
+    errors,
+  });
+});
+
 // Save multiple face samples for a student
-apiRouter.post('/students/:id/face-samples', (req: Request, res: Response): void => {
+apiRouter.post('/students/:id/face-samples', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseSaveFaceSamples(String(req.params.id), req.body || {})
+    );
+    return;
+  }
   const studentId = req.params.id;
   const { descriptors, photo_url } = req.body;
 
@@ -472,8 +781,21 @@ apiRouter.post('/students/:id/face-samples', (req: Request, res: Response): void
 // ==========================================
 // 4. ATTENDANCE (RECORDS & LOGGING)
 // ==========================================
-apiRouter.get('/attendance', (req: Request, res: Response) => {
+apiRouter.get('/attendance', async (req: Request, res: Response): Promise<void> => {
   const { date, startDate, endDate, class_name, q, status } = req.query;
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseListAttendance({
+        date: date ? String(date) : undefined,
+        startDate: startDate ? String(startDate) : undefined,
+        endDate: endDate ? String(endDate) : undefined,
+        class_name: class_name ? String(class_name) : undefined,
+        q: q ? String(q) : undefined,
+        status: status ? String(status) : undefined,
+      })
+    );
+    return;
+  }
 
   let sql = `
     SELECT 
@@ -520,8 +842,12 @@ apiRouter.get('/attendance', (req: Request, res: Response) => {
 });
 
 // Record new attendance
-apiRouter.post('/attendance', (req: Request, res: Response): void => {
-  const { student_id, status: requestedStatus, method = 'face', notes = '' } = req.body;
+apiRouter.post('/attendance', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseCreateAttendance(req.body || {}));
+    return;
+  }
+  const { student_id, status: requestedStatus, method = 'face', notes = '', date: requestedDate } = req.body;
 
   if (!student_id) {
     res.status(400).json({ success: false, message: 'ID Siswa wajib disertakan.' });
@@ -542,10 +868,32 @@ apiRouter.post('/attendance', (req: Request, res: Response): void => {
   }
 
   const now = new Date();
-  // Format current date in YYYY-MM-DD (WIB / Asia/Jakarta)
-  const dateStr = getWIBDateString(now);
+  // Allow Admin manual attendance to specify a date (YYYY-MM-DD), otherwise default to today WIB
+  const cleanRequestedDate = typeof requestedDate === 'string' ? requestedDate.trim() : '';
+  if (cleanRequestedDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanRequestedDate)) {
+    res.status(400).json({ success: false, message: 'Format tanggal tidak valid (YYYY-MM-DD).' });
+    return;
+  }
+  const dateStr = cleanRequestedDate || getWIBDateString(now);
   // Format current time in HH:MM:SS (WIB / Asia/Jakarta)
   const timeStr = getWIBTimeString(now);
+
+  // Check if dateStr is a holiday and attendance is locked on holidays
+  const settingRows = db.prepare('SELECT key_name, value FROM settings').all() as {
+    key_name: string;
+    value: string;
+  }[];
+  const parsedSettings = parseSettingsFromRows(settingRows);
+  const holidayInfo = checkDateHoliday(dateStr, parsedSettings);
+  if (holidayInfo.isHoliday && holidayInfo.blockAttendance) {
+    res.status(403).json({
+      success: false,
+      isHoliday: true,
+      holidayName: holidayInfo.name,
+      message: `Presensi ditutup karena tanggal ${dateStr} adalah hari libur (${holidayInfo.name}). Anda dapat membuka kunci presensi hari libur di menu Pengaturan & Backup → Hari Libur.`,
+    });
+    return;
+  }
 
   // Check duplicate attendance on same date
   const existing = db.prepare(`
@@ -556,24 +904,25 @@ apiRouter.post('/attendance', (req: Request, res: Response): void => {
   if (existing) {
     res.status(409).json({
       success: false,
-      message: `${student.name} (NIS: ${student.nis}) sudah melakukan absensi hari ini pada pukul ${existing.time} dengan status "${existing.status}".`,
+      message: `${student.name} (NIS: ${student.nis}) sudah memiliki catatan absensi pada tanggal ${dateStr} (pukul ${existing.time}, status "${existing.status}").`,
       isDuplicate: true,
       existing
     });
     return;
   }
 
-  // Determine status (Hadir vs Terlambat vs Izin)
-  let finalStatus: 'Hadir' | 'Terlambat' | 'Izin' = 'Hadir';
+  // Determine status (Hadir vs Terlambat vs Izin vs Sakit)
+  let finalStatus: 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit' = 'Hadir';
 
   if (requestedStatus === 'Izin') {
     finalStatus = 'Izin';
+  } else if (requestedStatus === 'Sakit') {
+    finalStatus = 'Sakit';
   } else if (requestedStatus === 'Hadir' || requestedStatus === 'Terlambat') {
     finalStatus = requestedStatus;
   } else {
     // Determine automatically based on late cutoff time from settings
-    const cutoffSetting = db.prepare("SELECT value FROM settings WHERE key_name = 'late_cutoff_time'").get() as { value: string } | undefined;
-    const cutoff = cutoffSetting ? cutoffSetting.value : '07:15';
+    const cutoff = parsedSettings.late_cutoff_time || '07:15';
     // Compare HH:MM:SS
     const currentHHMM = timeStr.slice(0, 5);
     if (currentHHMM > cutoff) {
@@ -582,6 +931,15 @@ apiRouter.post('/attendance', (req: Request, res: Response): void => {
       finalStatus = 'Hadir';
     }
   }
+
+  const defaultNotes =
+    method === 'face'
+      ? 'Presensi AI Wajah'
+      : finalStatus === 'Izin'
+      ? 'Izin (dicatat manual oleh Admin)'
+      : finalStatus === 'Sakit'
+      ? 'Sakit (dicatat manual oleh Admin)'
+      : 'Presensi Manual Admin';
 
   const insertStmt = db.prepare(`
     INSERT INTO attendances (student_id, date, time, status, method, notes)
@@ -594,12 +952,12 @@ apiRouter.post('/attendance', (req: Request, res: Response): void => {
     timeStr,
     finalStatus,
     method,
-    notes || (method === 'face' ? 'Presensi AI Wajah' : 'Presensi Manual Admin')
+    String(notes || '').trim() || defaultNotes
   );
 
   res.status(201).json({
     success: true,
-    message: `Absensi ${student.name} berhasil dicatat sebagai "${finalStatus}".`,
+    message: `Absensi ${student.name} (${dateStr}) berhasil dicatat sebagai "${finalStatus}".`,
     record: {
       id: result.lastInsertRowid,
       student_id,
@@ -611,13 +969,146 @@ apiRouter.post('/attendance', (req: Request, res: Response): void => {
       time: timeStr,
       status: finalStatus,
       method,
-      notes
+      notes: String(notes || '').trim() || defaultNotes
     }
   });
 });
 
+// Delete a single attendance record (requires confirmation phrase "hapus data")
+apiRouter.delete('/attendance/:id', async (req: Request, res: Response): Promise<void> => {
+  const confirmation = String(
+    req.body?.confirmation ?? req.query?.confirmation ?? ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (confirmation !== 'hapus data') {
+    res.status(400).json({
+      success: false,
+      message: 'Validasi gagal. Ketik "hapus data" untuk menghapus data absensi.',
+    });
+    return;
+  }
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseDeleteAttendanceById(String(req.params.id))
+    );
+    return;
+  }
+
+  const result = db.prepare('DELETE FROM attendances WHERE id = ?').run(req.params.id);
+  if (result.changes === 0) {
+    res.status(404).json({ success: false, message: 'Data absensi tidak ditemukan.' });
+    return;
+  }
+
+  res.json({
+    success: true,
+    deleted_count: result.changes,
+    message: '1 catatan absensi berhasil dihapus.',
+  });
+});
+
+// Bulk or filtered delete attendance records (requires confirmation phrase "hapus data")
+apiRouter.delete('/attendance', async (req: Request, res: Response): Promise<void> => {
+  const {
+    mode = 'filtered',
+    date,
+    startDate,
+    endDate,
+    class_name,
+    status,
+    q,
+    confirmation,
+  } = req.body || {};
+
+  const cleanConfirm = String(confirmation ?? '').trim().toLowerCase();
+  if (cleanConfirm !== 'hapus data') {
+    res.status(400).json({
+      success: false,
+      message: 'Validasi gagal. Ketik "hapus data" untuk menghapus data absensi.',
+    });
+    return;
+  }
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseDeleteAttendanceBulk({
+        mode,
+        date,
+        startDate,
+        endDate,
+        class_name,
+        status,
+        q,
+      })
+    );
+    return;
+  }
+
+  if (mode === 'all') {
+    const result = db.prepare('DELETE FROM attendances').run();
+    res.json({
+      success: true,
+      deleted_count: result.changes,
+      message: `Seluruh data absensi (${result.changes} catatan) berhasil dihapus.`,
+    });
+    return;
+  }
+
+  let selectSql = `
+    SELECT a.id
+    FROM attendances a
+    INNER JOIN students s ON a.student_id = s.id
+  `;
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (date) {
+    conditions.push('a.date = ?');
+    params.push(date);
+  } else if (startDate && endDate) {
+    conditions.push('a.date BETWEEN ? AND ?');
+    params.push(startDate, endDate);
+  }
+
+  if (class_name && class_name !== 'Semua Kelas') {
+    conditions.push('s.class_name = ?');
+    params.push(class_name);
+  }
+
+  if (status && status !== 'Semua Status') {
+    conditions.push('a.status = ?');
+    params.push(status);
+  }
+
+  if (q) {
+    conditions.push('(s.name LIKE ? OR s.nis LIKE ?)');
+    params.push(`%${q}%`, `%${q}%`);
+  }
+
+  if (conditions.length > 0) {
+    selectSql += ' WHERE ' + conditions.join(' AND ');
+  }
+
+  const result = db
+    .prepare(`DELETE FROM attendances WHERE id IN (${selectSql})`)
+    .run(...params);
+
+  res.json({
+    success: true,
+    deleted_count: result.changes,
+    message: `${result.changes} data absensi berhasil dihapus.`,
+  });
+});
+
 // Dashboard stats: today
-apiRouter.get('/attendance/stats/today', (_req: Request, res: Response) => {
+apiRouter.get('/attendance/stats/today', async (_req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseGetTodayStats());
+    return;
+  }
   const today = getWIBDateString();
 
   const totalStudents = (db.prepare('SELECT COUNT(*) as count FROM students').get() as { count: number }).count;
@@ -627,17 +1118,25 @@ apiRouter.get('/attendance/stats/today', (_req: Request, res: Response) => {
       COUNT(CASE WHEN status = 'Hadir' THEN 1 END) as hadir,
       COUNT(CASE WHEN status = 'Terlambat' THEN 1 END) as terlambat,
       COUNT(CASE WHEN status = 'Izin' THEN 1 END) as izin,
+      COUNT(CASE WHEN status = 'Sakit' THEN 1 END) as sakit,
       COUNT(*) as total_attendance
     FROM attendances 
     WHERE date = ?
-  `).get(today) as { hadir: number; terlambat: number; izin: number; total_attendance: number };
+  `).get(today) as { hadir: number; terlambat: number; izin: number; sakit: number; total_attendance: number };
 
   const presentCount = (todayStats.hadir || 0) + (todayStats.terlambat || 0);
-  const absentCount = Math.max(0, totalStudents - presentCount - (todayStats.izin || 0));
+  const absentCount = Math.max(
+    0,
+    totalStudents - presentCount - (todayStats.izin || 0) - (todayStats.sakit || 0)
+  );
   const percentage = totalStudents > 0 ? Math.round((presentCount / totalStudents) * 100) : 0;
 
-  const cutoffSetting = db.prepare("SELECT value FROM settings WHERE key_name = 'late_cutoff_time'").get() as { value: string } | undefined;
-  const schoolSetting = db.prepare("SELECT value FROM settings WHERE key_name = 'school_name'").get() as { value: string } | undefined;
+  const settingRows = db.prepare('SELECT key_name, value FROM settings').all() as {
+    key_name: string;
+    value: string;
+  }[];
+  const parsedSettings = parseSettingsFromRows(settingRows);
+  const todayHoliday = checkDateHoliday(today, parsedSettings);
 
   // Recent 5 attendances today
   const recentAttendances = db.prepare(`
@@ -657,17 +1156,23 @@ apiRouter.get('/attendance/stats/today', (_req: Request, res: Response) => {
       present_today: presentCount,
       late_today: todayStats.terlambat || 0,
       permission_today: todayStats.izin || 0,
+      sick_today: todayStats.sakit || 0,
       absent_today: absentCount,
       attendance_percentage: percentage,
-      late_cutoff_time: cutoffSetting ? cutoffSetting.value : '07:15',
-      school_name: schoolSetting ? schoolSetting.value : 'SMK Negeri 1 Prestasi'
+      late_cutoff_time: parsedSettings.late_cutoff_time,
+      school_name: parsedSettings.school_name,
+      today_holiday: todayHoliday,
     },
     recentAttendances
   });
 });
 
 // Dashboard stats: 7-day trend
-apiRouter.get('/attendance/stats/trends', (_req: Request, res: Response) => {
+apiRouter.get('/attendance/stats/trends', async (_req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseGetTrendStats());
+    return;
+  }
   const days = [];
   const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
 
@@ -679,10 +1184,11 @@ apiRouter.get('/attendance/stats/trends', (_req: Request, res: Response) => {
       SELECT 
         COUNT(CASE WHEN status = 'Hadir' THEN 1 END) as hadir,
         COUNT(CASE WHEN status = 'Terlambat' THEN 1 END) as terlambat,
-        COUNT(CASE WHEN status = 'Izin' THEN 1 END) as izin
+        COUNT(CASE WHEN status = 'Izin' THEN 1 END) as izin,
+        COUNT(CASE WHEN status = 'Sakit' THEN 1 END) as sakit
       FROM attendances
       WHERE date = ?
-    `).get(dateStr) as { hadir: number; terlambat: number; izin: number };
+    `).get(dateStr) as { hadir: number; terlambat: number; izin: number; sakit: number };
 
     days.push({
       date: dateStr,
@@ -690,7 +1196,8 @@ apiRouter.get('/attendance/stats/trends', (_req: Request, res: Response) => {
       hadir: stats.hadir || 0,
       terlambat: stats.terlambat || 0,
       izin: stats.izin || 0,
-      total: (stats.hadir || 0) + (stats.terlambat || 0) + (stats.izin || 0)
+      sakit: stats.sakit || 0,
+      total: (stats.hadir || 0) + (stats.terlambat || 0) + (stats.izin || 0) + (stats.sakit || 0)
     });
   }
 
@@ -700,10 +1207,17 @@ apiRouter.get('/attendance/stats/trends', (_req: Request, res: Response) => {
 // ==========================================
 // 5. ADMIN: STUDENT LOGIN ACCOUNTS CRUD
 // ==========================================
-apiRouter.get('/student-accounts', (req: Request, res: Response) => {
+apiRouter.get('/student-accounts', async (req: Request, res: Response): Promise<void> => {
   const q = String(req.query.q || '').trim();
   const className = String(req.query.class_name || '').trim();
   const status = String(req.query.status || '').trim();
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseListStudentAccounts({ q, class_name: className, status })
+    );
+    return;
+  }
 
   const allRows = db.prepare(`
     SELECT 
@@ -781,7 +1295,11 @@ apiRouter.get('/student-accounts', (req: Request, res: Response) => {
   res.json({ success: true, accounts: filtered, summary, classes });
 });
 
-apiRouter.post('/student-accounts', (req: Request, res: Response): void => {
+apiRouter.post('/student-accounts', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseCreateStudentAccount(req.body || {}));
+    return;
+  }
   const {
     mode = req.body?.student_id ? 'existing_student' : 'new_student',
     student_id,
@@ -917,7 +1435,13 @@ apiRouter.post('/student-accounts', (req: Request, res: Response): void => {
   });
 });
 
-apiRouter.put('/student-accounts/:id', (req: Request, res: Response): void => {
+apiRouter.put('/student-accounts/:id', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseUpdateStudentAccount(String(req.params.id), req.body || {})
+    );
+    return;
+  }
   const accountId = req.params.id;
   const { username, password, is_active } = req.body || {};
 
@@ -982,7 +1506,13 @@ apiRouter.put('/student-accounts/:id', (req: Request, res: Response): void => {
   res.json({ success: true, message: 'Akun login siswa berhasil diperbarui.' });
 });
 
-apiRouter.delete('/student-accounts/:id', (req: Request, res: Response): void => {
+apiRouter.delete('/student-accounts/:id', async (req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseDeleteStudentAccount(String(req.params.id))
+    );
+    return;
+  }
   const result = db.prepare('DELETE FROM student_accounts WHERE id = ?').run(req.params.id);
   if (result.changes === 0) {
     res.status(404).json({ success: false, message: 'Akun siswa tidak ditemukan.' });
@@ -997,9 +1527,16 @@ apiRouter.delete('/student-accounts/:id', (req: Request, res: Response): void =>
 // ==========================================
 // 6. STUDENT AUTHENTICATION & PORTAL (/siswa)
 // ==========================================
-apiRouter.post('/student-auth/login', (req: Request, res: Response): void => {
+apiRouter.post('/student-auth/login', async (req: Request, res: Response): Promise<void> => {
   const identifier = String(req.body?.identifier || req.body?.nis || req.body?.username || '').trim();
   const password = String(req.body?.password || '');
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseStudentLogin(identifier, password, createStudentToken)
+    );
+    return;
+  }
 
   if (!identifier || !password) {
     res.status(400).json({
@@ -1105,7 +1642,7 @@ apiRouter.post('/student-auth/logout', (_req: Request, res: Response) => {
   res.json({ success: true, message: 'Logout siswa berhasil.' });
 });
 
-apiRouter.put('/student-auth/password', (req: Request, res: Response): void => {
+apiRouter.put('/student-auth/password', async (req: Request, res: Response): Promise<void> => {
   const auth = verifyStudentToken(req.headers.authorization);
   if (!auth) {
     res.status(401).json({ success: false, message: 'Sesi siswa tidak valid atau sudah berakhir.' });
@@ -1114,6 +1651,13 @@ apiRouter.put('/student-auth/password', (req: Request, res: Response): void => {
 
   const currentPassword = String(req.body?.current_password || '');
   const newPassword = String(req.body?.new_password || '').trim();
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseChangeStudentPassword(auth.student_id, currentPassword, newPassword)
+    );
+    return;
+  }
 
   if (!currentPassword || !newPassword) {
     res.status(400).json({ success: false, message: 'Password lama dan baru wajib diisi.' });
@@ -1155,10 +1699,15 @@ apiRouter.put('/student-auth/password', (req: Request, res: Response): void => {
   });
 });
 
-apiRouter.get('/student-portal/me', (req: Request, res: Response): void => {
+apiRouter.get('/student-portal/me', async (req: Request, res: Response): Promise<void> => {
   const auth = verifyStudentToken(req.headers.authorization);
   if (!auth) {
     res.status(401).json({ success: false, message: 'Silakan login sebagai siswa terlebih dahulu.' });
+    return;
+  }
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseGetStudentPortal(auth.student_id));
     return;
   }
 
@@ -1222,16 +1771,24 @@ apiRouter.get('/student-portal/me', (req: Request, res: Response): void => {
     student_id: number;
     date: string;
     time: string;
-    status: 'Hadir' | 'Terlambat' | 'Izin';
+    status: 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit';
     method: 'face' | 'manual';
     notes?: string;
     created_at?: string;
   }>;
 
+  const settingRows = db.prepare('SELECT key_name, value FROM settings').all() as {
+    key_name: string;
+    value: string;
+  }[];
+  const parsedSettings = parseSettingsFromRows(settingRows);
+  const todayHoliday = checkDateHoliday(today, parsedSettings);
+
   const todayAttendance = attendances.find((a) => a.date === today) || null;
   const totalHadir = attendances.filter((a) => a.status === 'Hadir').length;
   const totalTerlambat = attendances.filter((a) => a.status === 'Terlambat').length;
   const totalIzin = attendances.filter((a) => a.status === 'Izin').length;
+  const totalSakit = attendances.filter((a) => a.status === 'Sakit').length;
   const totalPresent = totalHadir + totalTerlambat;
   const onTimeRate = totalPresent > 0 ? Math.round((totalHadir / totalPresent) * 100) : 0;
 
@@ -1240,15 +1797,265 @@ apiRouter.get('/student-portal/me', (req: Request, res: Response): void => {
     student: safeStudent,
     descriptors,
     todayDate: today,
+    todayHoliday,
     todayAttendance,
     summary: {
       total_hadir: totalHadir,
       total_terlambat: totalTerlambat,
       total_izin: totalIzin,
+      total_sakit: totalSakit,
       total_records: attendances.length,
       on_time_rate: onTimeRate,
     },
     attendances,
   });
+});
+
+// ==========================================
+// 7. DATABASE BACKUP & RESTORE
+// ==========================================
+apiRouter.get('/backup', async (_req: Request, res: Response): Promise<void> => {
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseExportBackup());
+    return;
+  }
+  const students = db.prepare('SELECT * FROM students ORDER BY id ASC').all();
+  const face_data = db.prepare('SELECT * FROM face_data ORDER BY id ASC').all();
+  const attendances = db.prepare('SELECT * FROM attendances ORDER BY id ASC').all();
+  const student_accounts = db.prepare('SELECT * FROM student_accounts ORDER BY id ASC').all();
+  const settings = db.prepare('SELECT * FROM settings ORDER BY key_name ASC').all();
+
+  const exportedAt = new Date().toISOString();
+
+  res.json({
+    success: true,
+    backup: {
+      app: 'Presensi Pintar',
+      version: 1,
+      exported_at: exportedAt,
+      counts: {
+        students: students.length,
+        face_data: face_data.length,
+        attendances: attendances.length,
+        student_accounts: student_accounts.length,
+        settings: settings.length,
+      },
+      data: {
+        students,
+        face_data,
+        attendances,
+        student_accounts,
+        settings,
+      },
+    },
+  });
+});
+
+apiRouter.post('/restore', async (req: Request, res: Response): Promise<void> => {
+  const rawPayload = req.body?.backup ?? req.body;
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () => supabaseStore.supabaseRestoreBackup(rawPayload));
+    return;
+  }
+  const data = rawPayload?.data;
+
+  if (
+    !data ||
+    !Array.isArray(data.students) ||
+    !Array.isArray(data.face_data) ||
+    !Array.isArray(data.attendances) ||
+    !Array.isArray(data.student_accounts) ||
+    !Array.isArray(data.settings)
+  ) {
+    res.status(400).json({
+      success: false,
+      message: 'Format file backup tidak valid atau rusak. Pastikan file berasal dari fitur Backup Presensi Pintar.',
+    });
+    return;
+  }
+
+  try {
+    const restoreTx = db.transaction(() => {
+      db.prepare('DELETE FROM attendances').run();
+      db.prepare('DELETE FROM face_data').run();
+      db.prepare('DELETE FROM student_accounts').run();
+      db.prepare('DELETE FROM students').run();
+      db.prepare('DELETE FROM settings').run();
+
+      const insertStudent = db.prepare(`
+        INSERT INTO students (id, nis, name, gender, class_name, photo_url, phone, address, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+      `);
+      const validStudentIds = new Set<number>();
+
+      for (const s of data.students as Array<Record<string, unknown>>) {
+        const id = Number(s.id);
+        const nis = String(s.nis ?? '').trim();
+        const name = String(s.name ?? '').trim();
+        const gender = s.gender === 'P' ? 'P' : 'L';
+        const className = String(s.class_name ?? '').trim();
+        if (!Number.isFinite(id) || !nis || !name || !className) {
+          throw new Error('Data siswa pada file backup memiliki kolom wajib yang tidak valid.');
+        }
+        insertStudent.run(
+          id,
+          nis,
+          name,
+          gender,
+          className,
+          s.photo_url ? String(s.photo_url) : null,
+          s.phone ? String(s.phone) : null,
+          s.address ? String(s.address) : null,
+          s.created_at ? String(s.created_at) : null
+        );
+        validStudentIds.add(id);
+      }
+
+      const insertFace = db.prepare(`
+        INSERT INTO face_data (id, student_id, descriptor, sample_index, created_at)
+        VALUES (?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+      `);
+      let restoredFaces = 0;
+      for (const f of data.face_data as Array<Record<string, unknown>>) {
+        const id = Number(f.id);
+        const studentId = Number(f.student_id);
+        const descriptor = typeof f.descriptor === 'string' ? f.descriptor : JSON.stringify(f.descriptor);
+        if (!Number.isFinite(id) || !validStudentIds.has(studentId) || !descriptor) continue;
+        insertFace.run(
+          id,
+          studentId,
+          descriptor,
+          Number.isFinite(Number(f.sample_index)) ? Number(f.sample_index) : 1,
+          f.created_at ? String(f.created_at) : null
+        );
+        restoredFaces += 1;
+      }
+
+      const insertAccount = db.prepare(`
+        INSERT INTO student_accounts (id, student_id, username, password_hash, is_active, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP), COALESCE(?, CURRENT_TIMESTAMP))
+      `);
+      let restoredAccounts = 0;
+      for (const acc of data.student_accounts as Array<Record<string, unknown>>) {
+        const id = Number(acc.id);
+        const studentId = Number(acc.student_id);
+        const username = String(acc.username ?? '').trim();
+        const passwordHash = String(acc.password_hash ?? '');
+        if (!Number.isFinite(id) || !validStudentIds.has(studentId) || !username || !passwordHash) {
+          continue;
+        }
+        insertAccount.run(
+          id,
+          studentId,
+          username,
+          passwordHash,
+          acc.is_active === 0 ? 0 : 1,
+          acc.created_at ? String(acc.created_at) : null,
+          acc.updated_at ? String(acc.updated_at) : null
+        );
+        restoredAccounts += 1;
+      }
+
+      const insertAttendance = db.prepare(`
+        INSERT INTO attendances (id, student_id, date, time, status, method, notes, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP))
+      `);
+      let restoredAttendances = 0;
+      for (const att of data.attendances as Array<Record<string, unknown>>) {
+        const id = Number(att.id);
+        const studentId = Number(att.student_id);
+        const date = String(att.date ?? '').trim();
+        const time = String(att.time ?? '').trim();
+        const status =
+          att.status === 'Terlambat' || att.status === 'Izin' || att.status === 'Sakit'
+            ? att.status
+            : 'Hadir';
+        const method = att.method === 'manual' ? 'manual' : 'face';
+        if (!Number.isFinite(id) || !validStudentIds.has(studentId) || !date || !time) {
+          continue;
+        }
+        insertAttendance.run(
+          id,
+          studentId,
+          date,
+          time,
+          status,
+          method,
+          att.notes ? String(att.notes) : '',
+          att.created_at ? String(att.created_at) : null
+        );
+        restoredAttendances += 1;
+      }
+
+      const insertSetting = db.prepare(`
+        INSERT INTO settings (key_name, value) VALUES (?, ?)
+        ON CONFLICT(key_name) DO UPDATE SET value = excluded.value
+      `);
+      const restoredSettingsMap: Record<string, string> = {
+        late_cutoff_time: '07:15',
+        school_name: 'SMK Negeri 1 Prestasi',
+        academic_year: '2026/2027',
+        weekly_holidays: '[]',
+        holidays: '[]',
+        block_attendance_on_holiday: 'true',
+      };
+      for (const st of data.settings as Array<Record<string, unknown>>) {
+        const keyName = String(st.key_name ?? '').trim();
+        const value = String(st.value ?? '');
+        if (!keyName) continue;
+        insertSetting.run(keyName, value);
+        restoredSettingsMap[keyName] = value;
+      }
+      if (data.settings.length === 0) {
+        for (const [k, v] of Object.entries(restoredSettingsMap)) {
+          insertSetting.run(k, v);
+        }
+      }
+
+      // Sync sqlite_sequence so future auto-increments never collide
+      const tablesToSync = ['students', 'face_data', 'attendances', 'student_accounts'];
+      for (const table of tablesToSync) {
+        const maxRow = db.prepare(`SELECT MAX(id) as maxId FROM ${table}`).get() as {
+          maxId: number | null;
+        };
+        db.prepare('DELETE FROM sqlite_sequence WHERE name = ?').run(table);
+        if (maxRow?.maxId) {
+          db.prepare('INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)').run(
+            table,
+            maxRow.maxId
+          );
+        }
+      }
+
+      const parsedRestoredSettings = parseSettingsFromRows(
+        Object.entries(restoredSettingsMap).map(([key_name, value]) => ({ key_name, value }))
+      );
+
+      return {
+        counts: {
+          students: validStudentIds.size,
+          face_data: restoredFaces,
+          attendances: restoredAttendances,
+          student_accounts: restoredAccounts,
+        },
+        settings: parsedRestoredSettings,
+      };
+    });
+
+    const result = restoreTx();
+
+    res.json({
+      success: true,
+      message: `Restore berhasil! ${result.counts.students} siswa, ${result.counts.face_data} sampel wajah, ${result.counts.student_accounts} akun, dan ${result.counts.attendances} catatan absensi telah dipulihkan.`,
+      counts: result.counts,
+      settings: result.settings,
+    });
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : 'Gagal memulihkan database dari file backup.';
+    res.status(400).json({
+      success: false,
+      message: errMsg,
+    });
+  }
 });
 

@@ -11,12 +11,16 @@ import {
   ClockAlert,
   AlertTriangle,
   UserX,
-  Users
+  Trash2,
+  X,
+  HeartPulse,
+  CalendarOff,
 } from 'lucide-react';
 import { AttendanceRecord, SystemSettings } from '../types/index.ts';
 import { exportToExcel, exportToPDF } from '../utils/exportReports.ts';
-import { showSuccess, showError } from '../utils/sweetalert.ts';
+import { showSuccess, showError, showTypedDeleteConfirm } from '../utils/sweetalert.ts';
 import { getWIBDateString } from '../utils/timezone.ts';
+import { getHolidayInfoForDate, formatIndonesianShortDate } from '../utils/holidays.ts';
 
 interface RekapAbsensiPageProps {
   settings: SystemSettings;
@@ -38,6 +42,12 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
   // Total student count for computing "Total Tidak Hadir"
   const [totalStudentsCount, setTotalStudentsCount] = useState<number>(0);
   const [availableClasses, setAvailableClasses] = useState<string[]>([]);
+
+  // Bulk delete modal state
+  const [isBulkDeleteModalOpen, setIsBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleteMode, setBulkDeleteMode] = useState<'filtered' | 'all'>('filtered');
+  const [bulkConfirmText, setBulkConfirmText] = useState('');
+  const [isDeletingBulk, setIsDeletingBulk] = useState(false);
 
   const fetchRecords = async () => {
     setLoading(true);
@@ -108,7 +118,8 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
   const totalHadir = records.filter((r) => r.status === 'Hadir').length;
   const totalTerlambat = records.filter((r) => r.status === 'Terlambat').length;
   const totalIzin = records.filter((r) => r.status === 'Izin').length;
-  const totalRecorded = totalHadir + totalTerlambat + totalIzin;
+  const totalSakit = records.filter((r) => r.status === 'Sakit').length;
+  const totalRecorded = totalHadir + totalTerlambat + totalIzin + totalSakit;
   const totalTidakHadir = Math.max(0, totalStudentsCount - totalRecorded);
 
   // Export Excel
@@ -126,6 +137,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
       totalHadir,
       totalTerlambat,
       totalIzin,
+      totalSakit,
     });
     showSuccess('Ekspor Excel Berhasil', 'Berkas rekap presensi (.xlsx) berhasil diunduh.');
   };
@@ -145,50 +157,172 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
       totalHadir,
       totalTerlambat,
       totalIzin,
+      totalSakit,
     });
     showSuccess('Ekspor PDF Berhasil', 'Berkas laporan resmi (.pdf) siap dicetak.');
   };
 
+  // Delete single attendance record with typed validation "hapus data"
+  const handleDeleteSingleRecord = async (record: AttendanceRecord) => {
+    const confirmedPhrase = await showTypedDeleteConfirm({
+      title: 'Hapus Data Absensi?',
+      text: `Anda akan menghapus catatan absensi <b>${record.student_name}</b> (${record.date} pukul ${record.time}, status: ${record.status}).`,
+      expectedText: 'hapus data',
+      confirmButtonText: 'Hapus Catatan',
+    });
+
+    if (!confirmedPhrase) return;
+
+    try {
+      const res = await fetch(`/api/attendance/${record.id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmation: confirmedPhrase }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        await showSuccess('Berhasil Dihapus', data.message);
+        fetchRecords();
+      } else {
+        showError('Gagal Menghapus', data.message || 'Tidak dapat menghapus data absensi.');
+      }
+    } catch {
+      showError('Kesalahan Server', 'Tidak dapat terhubung ke server.');
+    }
+  };
+
+  // Delete filtered or all attendance records with typed validation "hapus data"
+  const handleBulkDeleteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (bulkConfirmText.trim().toLowerCase() !== 'hapus data') {
+      showError('Validasi Gagal', 'Anda wajib mengetik kata "hapus data" dengan benar.');
+      return;
+    }
+
+    setIsDeletingBulk(true);
+    try {
+      const payload: Record<string, unknown> = {
+        mode: bulkDeleteMode,
+        confirmation: bulkConfirmText.trim().toLowerCase(),
+      };
+
+      if (bulkDeleteMode === 'filtered') {
+        if (filterMode === 'single' && singleDate) {
+          payload.date = singleDate;
+        } else if (filterMode === 'range') {
+          if (startDate) payload.startDate = startDate;
+          if (endDate) payload.endDate = endDate;
+        }
+        if (selectedClass && selectedClass !== 'Semua Kelas') {
+          payload.class_name = selectedClass;
+        }
+        if (selectedStatus && selectedStatus !== 'Semua Status') {
+          payload.status = selectedStatus;
+        }
+        if (searchQuery) {
+          payload.q = searchQuery;
+        }
+      }
+
+      const res = await fetch('/api/attendance', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setIsBulkDeleteModalOpen(false);
+        setBulkConfirmText('');
+        await showSuccess('Data Absensi Dihapus', data.message);
+        fetchRecords();
+      } else {
+        showError('Gagal Menghapus', data.message || 'Tidak dapat menghapus data absensi.');
+      }
+    } catch {
+      showError('Kesalahan Server', 'Tidak dapat terhubung ke server.');
+    } finally {
+      setIsDeletingBulk(false);
+    }
+  };
+
   const classOptions = ['Semua Kelas', ...availableClasses];
-  const statusOptions = ['Semua Status', 'Hadir', 'Terlambat', 'Izin'];
+  const statusOptions = ['Semua Status', 'Hadir', 'Terlambat', 'Izin', 'Sakit'];
+  const selectedHolidayInfo =
+    filterMode === 'single' && singleDate
+      ? getHolidayInfoForDate(singleDate, settings)
+      : null;
 
   return (
     <div className="space-y-6">
       {/* Top Header & Export Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-white border border-slate-200/80 shadow-sm">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-white border border-slate-200">
         <div>
-          <h2 className="text-xl font-extrabold text-slate-800 tracking-tight flex items-center gap-2">
-            <CalendarCheck className="w-5 h-5 text-emerald-600" />
+          <h2 className="text-xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
+            <CalendarCheck className="w-5 h-5 text-emerald-700" />
             Rekapitulasi Riwayat Absensi
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Laporan lengkap presensi kehadiran siswa dengan filter fleksibel dan ekspor resmi.
+            Laporan lengkap presensi kehadiran siswa dengan filter fleksibel, ekspor resmi, dan pengelolaan data absensi.
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           <button
+            type="button"
             onClick={handleExportExcel}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-md shadow-emerald-700/20 transition-all hover:scale-[1.02] active:scale-[0.98]"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors cursor-pointer"
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>Ekspor Excel (.xlsx)</span>
           </button>
 
           <button
+            type="button"
             onClick={handleExportPDF}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-md shadow-rose-600/20 transition-all hover:scale-[1.02] active:scale-[0.98]"
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
           >
-            <FileText className="w-4 h-4" />
+            <FileText className="w-4 h-4 text-rose-600" />
             <span>Ekspor PDF (.pdf)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setBulkDeleteMode(records.length > 0 ? 'filtered' : 'all');
+              setBulkConfirmText('');
+              setIsBulkDeleteModalOpen(true);
+            }}
+            className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>Hapus Data</span>
           </button>
         </div>
       </div>
 
-      {/* Summary KPI Cards (4 Required Cards) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {selectedHolidayInfo?.isHoliday && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-3">
+          <div className="w-9 h-9 rounded-xl bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0">
+            <CalendarOff className="w-4 h-4" />
+          </div>
+          <div>
+            <h3 className="text-xs sm:text-sm font-bold text-amber-950">
+              Tanggal Terpilih Merupakan Hari Libur: {selectedHolidayInfo.name}
+            </h3>
+            <p className="text-xs text-amber-900 mt-0.5">
+              {formatIndonesianShortDate(singleDate)} ({singleDate}) ·{' '}
+              {selectedHolidayInfo.blockAttendance
+                ? 'Absensi dikunci pada tanggal ini sesuai pengaturan hari libur.'
+                : 'Ditandai sebagai hari libur di pengaturan sistem.'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Summary KPI Cards (5 Cards: Hadir, Terlambat, Izin, Sakit, Tidak Hadir) */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
         {/* Total Hadir */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3.5">
           <div className="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-6 h-6" />
           </div>
@@ -202,12 +336,12 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
         </div>
 
         {/* Total Terlambat */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3.5">
           <div className="w-11 h-11 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
             <ClockAlert className="w-6 h-6" />
           </div>
           <div>
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Terlambat</span>
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Terlambat</span>
             <p className="text-2xl font-extrabold text-amber-700 font-mono tabular-nums leading-tight mt-0.5">
               {totalTerlambat}
             </p>
@@ -216,7 +350,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
         </div>
 
         {/* Total Izin */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3.5">
           <div className="w-11 h-11 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
             <AlertTriangle className="w-6 h-6" />
           </div>
@@ -229,18 +363,36 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
           </div>
         </div>
 
+        {/* Total Sakit */}
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-violet-100 text-violet-700 flex items-center justify-center shrink-0">
+            <HeartPulse className="w-6 h-6" />
+          </div>
+          <div>
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Sakit</span>
+            <p className="text-2xl font-extrabold text-violet-700 font-mono tabular-nums leading-tight mt-0.5">
+              {totalSakit}
+            </p>
+            <span className="text-[11px] text-slate-400">Keterangan sakit</span>
+          </div>
+        </div>
+
         {/* Total Tidak Hadir */}
-        <div className="p-4 rounded-2xl bg-white border border-slate-200/80 shadow-sm flex items-center gap-3.5">
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3.5 col-span-2 lg:col-span-1">
           <div className="w-11 h-11 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center shrink-0">
             <UserX className="w-6 h-6" />
           </div>
           <div>
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Tidak Hadir</span>
             <p className="text-2xl font-extrabold text-rose-700 font-mono tabular-nums leading-tight mt-0.5">
-              {filterMode === 'single' ? totalTidakHadir : '-'}
+              {filterMode === 'single' ? (selectedHolidayInfo?.isHoliday ? 0 : totalTidakHadir) : '-'}
             </p>
             <span className="text-[11px] text-slate-400">
-              {filterMode === 'single' ? 'Belum presensi hari ini' : 'Berdasarkan tanggal tunggal'}
+              {filterMode === 'single'
+                ? selectedHolidayInfo?.isHoliday
+                  ? 'Hari Libur Sekolah'
+                  : 'Belum presensi hari ini'
+                : 'Berdasarkan tanggal tunggal'}
             </span>
           </div>
         </div>
@@ -375,18 +527,19 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
                 <th className="py-3 px-4 text-center">Status Kehadiran</th>
                 <th className="py-3 px-4 text-center">Metode</th>
                 <th className="py-3 px-4">Keterangan</th>
+                <th className="py-3 px-4 text-center w-20">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                  <td colSpan={10} className="py-12 text-center text-slate-400">
                     Memuat data rekapitulasi...
                   </td>
                 </tr>
               ) : records.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                  <td colSpan={10} className="py-12 text-center text-slate-400">
                     Tidak ada catatan presensi pada kriteria filter ini.
                   </td>
                 </tr>
@@ -394,6 +547,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
                 records.map((r, idx) => {
                   const isLate = r.status === 'Terlambat';
                   const isIzin = r.status === 'Izin';
+                  const isSakit = r.status === 'Sakit';
 
                   return (
                     <tr key={r.id} className="hover:bg-slate-50/70 transition-colors">
@@ -422,6 +576,8 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
                               ? 'bg-amber-100 text-amber-800'
                               : isIzin
                               ? 'bg-blue-100 text-blue-800'
+                              : isSakit
+                              ? 'bg-violet-100 text-violet-800'
                               : 'bg-emerald-100 text-emerald-800'
                           }`}
                         >
@@ -435,6 +591,16 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
                       </td>
                       <td className="py-3 px-4 text-slate-500 max-w-xs truncate">
                         {r.notes || '-'}
+                      </td>
+                      <td className="py-3 px-4 text-center">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleRecord(r)}
+                          title="Hapus catatan absensi ini"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </td>
                     </tr>
                   );
@@ -450,6 +616,123 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
           <span className="hidden sm:inline">Data tersimpan di basis data relasional sekolah</span>
         </div>
       </div>
+
+      {/* Modal Hapus Data Absensi + Validasi Kata "hapus data" */}
+      {isBulkDeleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 bg-rose-700 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-rose-200" />
+                <h3 className="font-bold text-base">Hapus Data Absensi</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBulkDeleteModalOpen(false)}
+                className="p-1 rounded-lg text-rose-200 hover:text-white hover:bg-rose-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleBulkDeleteSubmit} className="p-6 space-y-4">
+              <div className="space-y-2.5">
+                <p className="text-xs font-semibold text-slate-700">
+                  Pilih cakupan data absensi yang ingin dihapus:
+                </p>
+
+                <label
+                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                    bulkDeleteMode === 'filtered'
+                      ? 'bg-rose-50/70 border-rose-300'
+                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="bulkDeleteMode"
+                    checked={bulkDeleteMode === 'filtered'}
+                    onChange={() => setBulkDeleteMode('filtered')}
+                    className="mt-0.5 text-rose-600 focus:ring-rose-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-slate-900 block">
+                      Hapus Data Sesuai Filter Saat Ini ({records.length} catatan)
+                    </span>
+                    <span className="text-slate-500">
+                      Hanya menghapus catatan absensi yang sedang tampil sesuai filter tanggal, kelas, dan status.
+                    </span>
+                  </div>
+                </label>
+
+                <label
+                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                    bulkDeleteMode === 'all'
+                      ? 'bg-rose-50/70 border-rose-300'
+                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="bulkDeleteMode"
+                    checked={bulkDeleteMode === 'all'}
+                    onChange={() => setBulkDeleteMode('all')}
+                    className="mt-0.5 text-rose-600 focus:ring-rose-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-rose-800 block">
+                      Hapus Seluruh Data Absensi di Database
+                    </span>
+                    <span className="text-slate-500">
+                      Mengosongkan seluruh riwayat presensi dari semua tanggal &amp; kelas (biodata siswa tetap aman).
+                    </span>
+                  </div>
+                </label>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+                <p className="text-xs text-rose-900">
+                  Tindakan ini tidak dapat dibatalkan. Ketik kata{' '}
+                  <span className="font-mono font-bold bg-white px-1.5 py-0.5 rounded border border-rose-200">
+                    hapus data
+                  </span>{' '}
+                  untuk mengonfirmasi:
+                </p>
+                <input
+                  type="text"
+                  value={bulkConfirmText}
+                  onChange={(e) => setBulkConfirmText(e.target.value)}
+                  placeholder="Ketik: hapus data"
+                  autoComplete="off"
+                  className="w-full px-3.5 py-2 text-xs font-mono text-slate-900 bg-white border border-rose-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkDeleteModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isDeletingBulk ||
+                    bulkConfirmText.trim().toLowerCase() !== 'hapus data' ||
+                    (bulkDeleteMode === 'filtered' && records.length === 0)
+                  }
+                  className="flex items-center gap-2 px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isDeletingBulk ? 'Menghapus...' : 'Konfirmasi Hapus Data'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

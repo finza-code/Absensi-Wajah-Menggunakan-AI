@@ -21,9 +21,18 @@ import {
   CheckCircle2,
   XCircle,
   AlertCircle,
+  FileSpreadsheet,
+  Download,
+  FileUp,
 } from 'lucide-react';
-import { Student } from '../types/index.ts';
+import { Student, SystemSettings } from '../types/index.ts';
 import { showSuccess, showError, showConfirm } from '../utils/sweetalert.ts';
+import {
+  exportStudentsToExcel,
+  downloadStudentImportTemplate,
+  parseStudentImportFile,
+  ParsedImportStudentRow,
+} from '../utils/exportReports.ts';
 import {
   detectFaceAndDescriptor,
   detectFaceMediaPipeVideo,
@@ -37,6 +46,7 @@ import {
 interface DataSiswaPageProps {
   initialSearch?: string;
   onOpenAkunSiswa?: (searchNis?: string) => void;
+  settings?: SystemSettings;
 }
 
 const DEFAULT_STUDENT_PASSWORD = 'man9kepuhdoko';
@@ -84,6 +94,7 @@ function StudentAvatar({
 export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
   initialSearch,
   onOpenAkunSiswa,
+  settings,
 }) => {
   const [students, setStudents] = useState<Student[]>([]);
   const [availableClasses, setAvailableClasses] = useState<string[]>([]);
@@ -96,6 +107,14 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isFaceCaptureModalOpen, setIsFaceCaptureModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+
+  // Import Students (without face) state
+  const [importFileName, setImportFileName] = useState('');
+  const [importRows, setImportRows] = useState<ParsedImportStudentRow[]>([]);
+  const [importCreateAccounts, setImportCreateAccounts] = useState(false);
+  const [isParsingImport, setIsParsingImport] = useState(false);
+  const [isSubmittingImport, setIsSubmittingImport] = useState(false);
 
   // Active / selected student
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
@@ -691,6 +710,88 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
     }
   };
 
+  // Export Students to Excel
+  const handleExportStudentsExcel = () => {
+    if (students.length === 0) {
+      showError('Data Kosong', 'Belum ada data siswa pada tampilan saat ini untuk diekspor.');
+      return;
+    }
+    exportStudentsToExcel(students, {
+      schoolName: settings?.school_name || 'SMK Negeri 1 Prestasi',
+      academicYear: settings?.academic_year || '2026/2027',
+      filterClass: selectedClass,
+    });
+    showSuccess('Ekspor Berhasil', `${students.length} data siswa berhasil diekspor ke Excel (.xlsx).`);
+  };
+
+  const handleSelectImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIsParsingImport(true);
+    try {
+      const parsed = await parseStudentImportFile(file);
+      if (parsed.length === 0) {
+        showError('File Kosong', 'Tidak ada baris data siswa yang ditemukan di dalam file.');
+        setImportRows([]);
+        setImportFileName('');
+      } else {
+        setImportRows(parsed);
+        setImportFileName(file.name);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Gagal membaca file Excel/CSV.';
+      showError('Format File Tidak Sesuai', msg);
+      setImportRows([]);
+      setImportFileName('');
+    } finally {
+      setIsParsingImport(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmitImport = async () => {
+    const validRows = importRows.filter((r) => r.isValid);
+    if (validRows.length === 0) {
+      showError('Tidak Ada Data Valid', 'Perbaiki kolom NIS, Nama, JK (L/P), dan Kelas terlebih dahulu.');
+      return;
+    }
+
+    setIsSubmittingImport(true);
+    try {
+      const res = await fetch('/api/students/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rows: validRows.map((r) => ({
+            nis: r.nis,
+            name: r.name,
+            gender: r.gender,
+            class_name: r.class_name,
+            phone: r.phone,
+            address: r.address,
+          })),
+          create_accounts: importCreateAccounts,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showError('Import Gagal', data.message || 'Gagal mengimpor data siswa.');
+        return;
+      }
+
+      setIsImportModalOpen(false);
+      setImportRows([]);
+      setImportFileName('');
+      setImportCreateAccounts(false);
+      await showSuccess('Import Data Siswa Berhasil', data.message);
+      fetchStudents();
+    } catch {
+      showError('Kesalahan Server', 'Tidak dapat terhubung ke server saat mengimpor data.');
+    } finally {
+      setIsSubmittingImport(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Header & Action */}
@@ -701,16 +802,37 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
             <span>Manajemen Data Siswa</span>
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Kelola identitas siswa, sampel wajah AI, serta hubungkan langsung dengan akun login siswa.
+            Kelola identitas siswa, impor/ekspor data Excel tanpa wajah, sampel wajah AI, serta akun login siswa.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportStudentsExcel}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+            <span>Ekspor Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setImportRows([]);
+              setImportFileName('');
+              setImportCreateAccounts(false);
+              setIsImportModalOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <FileUp className="w-4 h-4 text-emerald-700" />
+            <span>Import Siswa</span>
+          </button>
           {onOpenAkunSiswa && (
             <button
               type="button"
               onClick={() => onOpenAkunSiswa()}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
             >
               <UserCog className="w-4 h-4 text-emerald-700" />
               <span>Kelola Akun Siswa</span>
@@ -1683,6 +1805,8 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                                     ? 'text-amber-700'
                                     : att.status === 'Izin'
                                     ? 'text-blue-700'
+                                    : att.status === 'Sakit'
+                                    ? 'text-violet-700'
                                     : 'text-emerald-700'
                                 }`}
                               >
@@ -1822,6 +1946,167 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 6: Import Data Siswa Tanpa Wajah */}
+      {isImportModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="px-6 py-4 bg-emerald-900 text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <FileUp className="w-5 h-5 text-emerald-300" />
+                <div>
+                  <h3 className="font-bold text-base">Import Data Siswa (Tanpa Wajah)</h3>
+                  <p className="text-[11px] text-emerald-200">
+                    Impor massal biodata siswa dari Excel (.xlsx/.xls) atau CSV. Sampel wajah dapat direkam menyusul.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsImportModalOpen(false)}
+                className="p-1 rounded-lg text-emerald-200 hover:text-white hover:bg-emerald-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 overflow-y-auto">
+              {/* Step 1 & 2: Download Template + Upload File */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">1. Siapkan Format Excel</p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Gunakan kolom: <span className="font-semibold text-slate-700">NIS, Nama Lengkap, Jenis Kelamin (L/P), Kelas</span>, serta opsional No Telepon &amp; Alamat.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={downloadStudentImportTemplate}
+                    className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Unduh Template Excel (.xlsx)</span>
+                  </button>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-slate-800">2. Pilih File Data Siswa</p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Mendukung format <span className="font-mono font-semibold">.xlsx</span>, <span className="font-mono font-semibold">.xls</span>, atau <span className="font-mono font-semibold">.csv</span>.
+                    </p>
+                  </div>
+                  <label className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors cursor-pointer">
+                    <Upload className="w-4 h-4" />
+                    <span>{isParsingImport ? 'Membaca file...' : importFileName ? 'Ganti File Excel/CSV' : 'Pilih File Excel / CSV'}</span>
+                    <input
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      onChange={handleSelectImportFile}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Parsed Preview */}
+              {importRows.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-slate-600">
+                      File: <span className="font-semibold text-slate-900">{importFileName}</span>
+                    </div>
+                    <div className="flex items-center gap-3 text-xs font-semibold tabular-nums">
+                      <span className="text-slate-700">Total: {importRows.length}</span>
+                      <span className="text-emerald-700">
+                        Valid: {importRows.filter((r) => r.isValid).length}
+                      </span>
+                      {importRows.some((r) => !r.isValid) && (
+                        <span className="text-rose-700">
+                          Bermasalah: {importRows.filter((r) => !r.isValid).length}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="border border-slate-200 rounded-xl overflow-hidden max-h-60 overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200 sticky top-0">
+                        <tr>
+                          <th className="py-2 px-3 w-14">Baris</th>
+                          <th className="py-2 px-3">NIS</th>
+                          <th className="py-2 px-3">Nama Lengkap</th>
+                          <th className="py-2 px-3 w-12 text-center">JK</th>
+                          <th className="py-2 px-3">Kelas</th>
+                          <th className="py-2 px-3">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {importRows.map((row) => (
+                          <tr key={row.rowNumber} className={row.isValid ? 'bg-white' : 'bg-rose-50/50'}>
+                            <td className="py-2 px-3 font-mono tabular-nums text-slate-400">#{row.rowNumber}</td>
+                            <td className="py-2 px-3 font-mono text-slate-800">{row.nis || '-'}</td>
+                            <td className="py-2 px-3 font-medium text-slate-800">{row.name || '-'}</td>
+                            <td className="py-2 px-3 text-center font-semibold">{row.gender || '-'}</td>
+                            <td className="py-2 px-3 text-slate-700">{row.class_name || '-'}</td>
+                            <td className="py-2 px-3">
+                              {row.isValid ? (
+                                <span className="text-emerald-700 font-semibold inline-flex items-center gap-1">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Siap Impor
+                                </span>
+                              ) : (
+                                <span className="text-rose-700 font-semibold">{row.error}</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <label className="flex items-center gap-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={importCreateAccounts}
+                      onChange={(e) => setImportCreateAccounts(e.target.checked)}
+                      className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
+                    />
+                    <span>
+                      Sekaligus buatkan akun login siswa (Username = NIS, Password default:{' '}
+                      <span className="font-mono font-semibold text-slate-900">{DEFAULT_STUDENT_PASSWORD}</span>)
+                    </span>
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsImportModalOpen(false)}
+                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200 rounded-xl cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isSubmittingImport || importRows.filter((r) => r.isValid).length === 0}
+                onClick={handleSubmitImport}
+                className="flex items-center gap-2 px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                <FileUp className="w-4 h-4" />
+                <span>
+                  {isSubmittingImport
+                    ? 'Mengimpor...'
+                    : `Import ${importRows.filter((r) => r.isValid).length} Siswa`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}

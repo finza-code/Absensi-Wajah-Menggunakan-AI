@@ -76,6 +76,7 @@ export default function App() {
   const [akunSiswaSearchFilter, setAkunSiswaSearchFilter] = useState<string>('');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
+  const [dataRefreshKey, setDataRefreshKey] = useState(0);
   const [aiReady, setAiReady] = useState(false);
 
   const handleOpenAkunSiswa = useCallback((searchNis?: string) => {
@@ -92,6 +93,9 @@ export default function App() {
     late_cutoff_time: '07:15',
     school_name: 'SMK Negeri 1 Prestasi',
     academic_year: '2026/2027',
+    weekly_holidays: [],
+    holidays: [],
+    block_attendance_on_holiday: true,
   });
 
   // Sync URL popstate navigation (Back/Forward buttons)
@@ -238,30 +242,42 @@ export default function App() {
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
           {activeTab === 'dashboard' && (
             <DashboardPage
+              key={`dashboard-${dataRefreshKey}`}
               onGoToAbsensi={() => setActiveTab('absensi')}
               onGoToRekap={() => setActiveTab('rekap')}
             />
           )}
 
           {activeTab === 'absensi' && (
-            <AbsensiPage lateCutoffTime={settings.late_cutoff_time || '07:15'} />
+            <AbsensiPage
+              key={`absensi-${dataRefreshKey}`}
+              settings={settings}
+            />
           )}
 
           {activeTab === 'siswa' && (
             <DataSiswaPage
+              key={`siswa-${dataRefreshKey}`}
               initialSearch={siswaSearchFilter}
               onOpenAkunSiswa={handleOpenAkunSiswa}
+              settings={settings}
             />
           )}
 
           {activeTab === 'akun-siswa' && (
             <AkunSiswaPage
+              key={`akun-siswa-${dataRefreshKey}`}
               initialSearch={akunSiswaSearchFilter}
               onOpenDataSiswa={handleOpenDataSiswa}
             />
           )}
 
-          {activeTab === 'rekap' && <RekapAbsensiPage settings={settings} />}
+          {activeTab === 'rekap' && (
+            <RekapAbsensiPage
+              key={`rekap-${dataRefreshKey}`}
+              settings={settings}
+            />
+          )}
         </main>
       </div>
 
@@ -271,6 +287,10 @@ export default function App() {
         onClose={() => setIsSettingsModalOpen(false)}
         settings={settings}
         onSave={(newSettings) => setSettings(newSettings)}
+        onDataRestored={(restoredSettings) => {
+          setSettings(restoredSettings);
+          setDataRefreshKey((k) => k + 1);
+        }}
       />
     </div>
   );

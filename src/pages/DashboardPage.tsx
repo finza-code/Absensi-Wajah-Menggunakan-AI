@@ -8,7 +8,8 @@ import {
   ScanFace,
   ArrowUpRight,
   TrendingUp,
-  RefreshCw
+  RefreshCw,
+  CalendarOff,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -21,6 +22,8 @@ import {
   CartesianGrid
 } from 'recharts';
 import { DashboardStats, AttendanceRecord, AttendanceTrendDay } from '../types/index.ts';
+import { formatIndonesianShortDate } from '../utils/holidays.ts';
+import { getWIBDateString } from '../utils/timezone.ts';
 
 interface DashboardPageProps {
   onGoToAbsensi: () => void;
@@ -101,6 +104,30 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       </div>
 
+      {stats?.today_holiday?.isHoliday && (
+        <div className="p-4 sm:p-5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0">
+              <CalendarOff className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-amber-950">
+                Hari Libur Sekolah: {stats.today_holiday.name}
+              </h3>
+              <p className="text-xs text-amber-900 mt-0.5">
+                {formatIndonesianShortDate(getWIBDateString())} ·{' '}
+                {stats.today_holiday.blockAttendance
+                  ? 'Pemindai wajah dan pencatatan absensi otomatis dikunci hari ini.'
+                  : 'Mode hari libur informasional aktif (absensi tetap diizinkan).'}
+              </p>
+            </div>
+          </div>
+          <span className="px-3 py-1 rounded-lg bg-white border border-amber-200 text-[11px] font-bold text-amber-900 self-start sm:self-center shrink-0">
+            {stats.today_holiday.blockAttendance ? 'Absensi Dikunci' : 'Libur Terjadwal'}
+          </span>
+        </div>
+      )}
+
       {/* Metric Cards (5 core stats from database) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {/* Total Siswa */}
@@ -142,7 +169,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <p className="text-2xl font-extrabold text-rose-600 font-mono tabular-nums">
             {stats ? stats.absent_today : '-'}
           </p>
-          <p className="text-xs text-rose-600/80 mt-1">Belum melakukan absen</p>
+          <p className="text-xs text-rose-600/80 mt-1">
+            {stats?.today_holiday?.isHoliday
+              ? 'Hari Libur Sekolah'
+              : stats && (stats.permission_today > 0 || (stats.sick_today ?? 0) > 0)
+              ? `Izin: ${stats.permission_today} · Sakit: ${stats.sick_today ?? 0}`
+              : 'Belum melakukan absen'}
+          </p>
         </div>
 
         {/* Terlambat */}
@@ -185,7 +218,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 Statistik Kehadiran Siswa (7 Hari Terakhir)
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Perbandingan data siswa hadir tepat waktu, terlambat, dan izin
+                Perbandingan data siswa hadir tepat waktu, terlambat, izin, dan sakit
               </p>
             </div>
           </div>
@@ -209,6 +242,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <Bar dataKey="hadir" name="Hadir Tepat Waktu" fill="#059669" radius={[4, 4, 0, 0]} />
                 <Bar dataKey="terlambat" name="Terlambat" fill="#f59e0b" radius={[4, 4, 0, 0]} />
                 <Bar dataKey="izin" name="Izin" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="sakit" name="Sakit" fill="#7c3aed" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
@@ -245,6 +279,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 {recentLogs.map((log) => {
                   const isLate = log.status === 'Terlambat';
                   const isIzin = log.status === 'Izin';
+                  const isSakit = log.status === 'Sakit';
 
                   return (
                     <div
@@ -277,6 +312,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                               ? 'bg-amber-100 text-amber-800'
                               : isIzin
                               ? 'bg-blue-100 text-blue-800'
+                              : isSakit
+                              ? 'bg-violet-100 text-violet-800'
                               : 'bg-emerald-100 text-emerald-800'
                           }`}
                         >
