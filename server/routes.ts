@@ -103,14 +103,14 @@ apiRouter.use(async (req: Request, res: Response, next) => {
   }
 
   if (!(await isSupabaseActive())) {
-    const status = await checkSupabaseStatus(false);
+    const status = await checkSupabaseStatus(true);
     res.status(503).json({
       success: false,
-      message:
-        status.missingTables.length > 0
-          ? `Database Supabase belum siap (tabel belum tersedia: ${status.missingTables.join(', ')}). Jalankan script supabase_schema.sql di SQL Editor Supabase terlebih dahulu.`
-          : status.errorMessage ||
-            'Koneksi Supabase belum aktif. Periksa Environment Variables SUPABASE_URL dan SUPABASE_PUBLISHABLE_KEY di Vercel.',
+      message: status.errorMessage
+        ? `Koneksi Supabase gagal (${status.supabaseUrl}): ${status.errorMessage}`
+        : status.missingTables.length > 0
+        ? `Database Supabase belum siap pada ${status.supabaseUrl} (tabel belum tersedia: ${status.missingTables.join(', ')}). Pastikan SUPABASE_URL di Vercel mengarah ke https://xahkdfqayqzzmtrabouw.supabase.co.`
+        : 'Koneksi Supabase belum aktif. Periksa Environment Variables SUPABASE_URL dan SUPABASE_PUBLISHABLE_KEY di Vercel.',
       supabaseStatus: status,
     });
     return;
