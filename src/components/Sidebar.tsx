@@ -2,6 +2,7 @@ import React from 'react';
 import {
   LayoutDashboard,
   ScanFace,
+  ClipboardPenLine,
   Users,
   UserCog,
   CalendarCheck,
@@ -9,7 +10,7 @@ import {
   X,
 } from 'lucide-react';
 
-export type NavTab = 'dashboard' | 'absensi' | 'siswa' | 'akun-siswa' | 'rekap';
+export type NavTab = 'dashboard' | 'absensi' | 'absensi-manual' | 'siswa' | 'akun-siswa' | 'rekap';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -39,6 +40,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: ScanFace,
       description: 'AI Face Recognition',
       highlight: true,
+    },
+    {
+      id: 'absensi-manual' as NavTab,
+      label: 'Absensi Manual',
+      icon: ClipboardPenLine,
+      description: 'Izin, Sakit & Input Manual',
     },
     {
       id: 'siswa' as NavTab,

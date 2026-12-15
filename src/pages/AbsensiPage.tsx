@@ -8,8 +8,6 @@ import {
   Eye,
   CheckCircle,
   Sparkles,
-  ClipboardPenLine,
-  X,
   Volume2,
   VolumeX,
   ShieldCheck,
@@ -17,9 +15,10 @@ import {
   ArrowLeft,
   ArrowRight,
   RotateCcw,
-  Search,
   CalendarOff,
   Lock,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { getWIBDateString } from '../utils/timezone.ts';
 import { getHolidayInfoForDate, formatIndonesianShortDate } from '../utils/holidays.ts';
@@ -39,10 +38,9 @@ import {
   showAttendanceSuccess,
   showDuplicateAlert,
   showUnrecognizedAlert,
-  showSuccess,
   showError
 } from '../utils/sweetalert.ts';
-import { Student, AttendanceRecord, SystemSettings } from '../types/index.ts';
+import { AttendanceRecord, SystemSettings } from '../types/index.ts';
 
 interface RegisteredStudentData {
   student_id: number;
@@ -93,16 +91,9 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   const registeredStudentsRef = useRef<RegisteredStudentData[]>([]);
 
-  // Manual Attendance Modal
-  const [isManualModalOpen, setIsManualModalOpen] = useState(false);
-  const [allStudents, setAllStudents] = useState<Student[]>([]);
-  const [manualSearch, setManualSearch] = useState('');
-  const [manualClassFilter, setManualClassFilter] = useState('Semua Kelas');
-  const [manualDate, setManualDate] = useState<string>(() => getWIBDateString());
-  const [manualStudentId, setManualStudentId] = useState<number | ''>('');
-  const [manualStatus, setManualStatus] = useState<'Hadir' | 'Terlambat' | 'Izin' | 'Sakit'>('Izin');
-  const [manualNotes, setManualNotes] = useState('');
-  const [manualSubmitting, setManualSubmitting] = useState(false);
+  // Fullscreen Kiosk Mode (Camera + Presensi Terbaru Hari Ini only)
+  const [isKioskFullscreen, setIsKioskFullscreen] = useState<boolean>(false);
+  const enteredBrowserFullscreenRef = useRef<boolean>(false);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -111,6 +102,51 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
   useEffect(() => {
     registeredStudentsRef.current = registeredStudents;
   }, [registeredStudents]);
+
+  const enterKioskFullscreen = useCallback(async () => {
+    setIsKioskFullscreen(true);
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+        enteredBrowserFullscreenRef.current = true;
+      }
+    } catch {
+      // Fallback gracefully if browser/iframe blocks native Fullscreen API
+    }
+  }, []);
+
+  const exitKioskFullscreen = useCallback(async () => {
+    setIsKioskFullscreen(false);
+    try {
+      if (enteredBrowserFullscreenRef.current && document.fullscreenElement) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen exit errors
+    } finally {
+      enteredBrowserFullscreenRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      if (!document.fullscreenElement && enteredBrowserFullscreenRef.current) {
+        enteredBrowserFullscreenRef.current = false;
+        setIsKioskFullscreen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && isKioskFullscreen) {
+        exitKioskFullscreen();
+      }
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isKioskFullscreen, exitKioskFullscreen]);
 
   const loadRegisteredDescriptors = async () => {
     try {
@@ -121,18 +157,6 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
       }
     } catch (err) {
       console.error('Failed to load face descriptors:', err);
-    }
-  };
-
-  const loadAllStudents = async () => {
-    try {
-      const res = await fetch('/api/students');
-      const data = await res.json();
-      if (data.success && Array.isArray(data.students)) {
-        setAllStudents(data.students);
-      }
-    } catch (err) {
-      console.error('Failed to load students list:', err);
     }
   };
 
@@ -157,7 +181,6 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
           setModelLoading(false);
           await Promise.all([
             loadRegisteredDescriptors(),
-            loadAllStudents(),
             loadRecentAttendances(),
           ]);
         }
@@ -175,6 +198,10 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
+      }
+      if (enteredBrowserFullscreenRef.current && document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+        enteredBrowserFullscreenRef.current = false;
       }
     };
   }, []);
@@ -466,69 +493,6 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
     return () => cancelAnimationFrame(animId);
   }, [cameraActive, autoSubmitAttendance, triggerUnrecognizedAlert, resetLivenessState]);
 
-  const openManualModal = (initialStatus: 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit' = 'Izin') => {
-    setManualStatus(initialStatus);
-    setManualDate(getWIBDateString());
-    setManualSearch('');
-    setManualClassFilter('Semua Kelas');
-    setManualStudentId('');
-    setManualNotes('');
-    setIsManualModalOpen(true);
-    loadAllStudents();
-  };
-
-  // Handle Manual Attendance Submit
-  const handleManualSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!manualStudentId) {
-      showError('Validasi Gagal', 'Silakan pilih siswa yang akan diabsen.');
-      return;
-    }
-
-    const defaultNote =
-      manualStatus === 'Izin'
-        ? 'Izin (dicatat manual oleh Admin)'
-        : manualStatus === 'Sakit'
-        ? 'Sakit (dicatat manual oleh Admin)'
-        : 'Presensi manual oleh Admin';
-
-    setManualSubmitting(true);
-    try {
-      const res = await fetch('/api/attendance', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          student_id: Number(manualStudentId),
-          status: manualStatus,
-          date: manualDate || undefined,
-          method: 'manual',
-          notes: manualNotes.trim() || defaultNote,
-        }),
-      });
-
-      const data = await res.json();
-      if (res.status === 409 || data.isDuplicate) {
-        await showDuplicateAlert(
-          data.message.split(' (NIS:')[0] || 'Siswa',
-          data.existing?.time || 'Tanggal tersebut',
-          data.existing?.status || 'Tercatat'
-        );
-      } else if (data.success) {
-        await loadRecentAttendances();
-        await showSuccess('Absensi Manual Berhasil', data.message);
-        setIsManualModalOpen(false);
-        setManualStudentId('');
-        setManualNotes('');
-      } else {
-        showError('Gagal Absensi', data.message);
-      }
-    } catch {
-      showError('Kesalahan Server', 'Tidak dapat mencatat absensi manual.');
-    } finally {
-      setManualSubmitting(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* Header bar */}
@@ -547,8 +511,9 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
         <div className="flex items-center gap-2.5 flex-wrap">
           {/* Sound Toggle */}
           <button
+            type="button"
             onClick={() => setSoundEnabled(!soundEnabled)}
-            className={`p-2.5 rounded-xl border transition-colors flex items-center gap-1.5 text-xs font-semibold ${
+            className={`p-2.5 rounded-xl border transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer ${
               soundEnabled
                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                 : 'bg-slate-100 text-slate-500 border-slate-200'
@@ -559,27 +524,39 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
             <span className="hidden sm:inline">{soundEnabled ? 'Suara Aktif' : 'Mute'}</span>
           </button>
 
-          {/* Manual Input Button (Izin / Sakit / Hadir / Terlambat) */}
+          {/* Kiosk Fullscreen Button */}
           <button
             type="button"
-            onClick={() => openManualModal('Izin')}
-            className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-semibold transition-colors cursor-pointer"
+            onClick={isKioskFullscreen ? exitKioskFullscreen : enterKioskFullscreen}
+            className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+            title="Mode Layar Penuh (Kamera & Presensi Terbaru)"
           >
-            <ClipboardPenLine className="w-4 h-4 text-blue-700" />
-            <span>Absen Manual (Izin / Sakit)</span>
+            {isKioskFullscreen ? (
+              <>
+                <Minimize2 className="w-4 h-4 text-emerald-700" />
+                <span>Keluar Layar Penuh</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="w-4 h-4 text-emerald-700" />
+                <span>Layar Penuh</span>
+              </>
+            )}
           </button>
 
           {/* Camera On / Off Button */}
           {cameraActive ? (
             <button
+              type="button"
               onClick={stopCamera}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold shadow-md shadow-rose-500/20 transition-all"
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold shadow-md shadow-rose-500/20 transition-all cursor-pointer"
             >
               <CameraOff className="w-4 h-4" />
               <span>Matikan Kamera</span>
             </button>
           ) : (
             <button
+              type="button"
               onClick={startCamera}
               disabled={modelLoading || isAttendanceLocked}
               className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
@@ -624,12 +601,88 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
         </div>
       )}
 
-      {/* Main Scanner Section */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Viewport: Live Camera & Overlay (7 cols) */}
-        <div className="lg:col-span-7 bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col items-center">
-          {/* Camera Frame Container */}
-          <div className="relative w-full aspect-[4/3] bg-slate-950 rounded-2xl overflow-hidden shadow-inner flex items-center justify-center border-4 border-slate-100">
+      {/* Main Scanner Section (also serves as Kiosk Fullscreen Container showing ONLY Camera + Presensi Terbaru Hari Ini) */}
+      <div
+        className={
+          isKioskFullscreen
+            ? 'fixed inset-0 z-[60] bg-slate-100 p-4 sm:p-6 overflow-y-auto'
+            : ''
+        }
+      >
+        <div
+          className={`grid grid-cols-1 lg:grid-cols-12 gap-6 items-start ${
+            isKioskFullscreen ? 'max-w-[1600px] mx-auto h-full' : ''
+          }`}
+        >
+          {/* Left Viewport: Live Camera & Overlay */}
+          <div
+            className={`${
+              isKioskFullscreen ? 'lg:col-span-8' : 'lg:col-span-7'
+            } bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col items-center`}
+          >
+            {isKioskFullscreen && (
+              <div className="w-full flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-slate-100">
+                <div className="flex items-center gap-2">
+                  <ScanFace className="w-4 h-4 text-emerald-700" />
+                  <span className="text-sm font-bold text-slate-900">
+                    Pemindai Wajah AI
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setSoundEnabled(!soundEnabled)}
+                    className={`px-2.5 py-1.5 rounded-xl border transition-colors flex items-center gap-1.5 text-xs font-semibold cursor-pointer ${
+                      soundEnabled
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-slate-100 text-slate-500 border-slate-200'
+                    }`}
+                  >
+                    {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                    <span>{soundEnabled ? 'Suara Aktif' : 'Mute'}</span>
+                  </button>
+
+                  {cameraActive ? (
+                    <button
+                      type="button"
+                      onClick={stopCamera}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      <CameraOff className="w-3.5 h-3.5" />
+                      <span>Matikan Kamera</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={startCamera}
+                      disabled={modelLoading || isAttendanceLocked}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {isAttendanceLocked ? <Lock className="w-3.5 h-3.5" /> : <Camera className="w-3.5 h-3.5" />}
+                      <span>
+                        {isAttendanceLocked
+                          ? 'Terkunci'
+                          : modelLoading
+                          ? 'Memuat AI...'
+                          : 'Nyalakan Kamera'}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={exitKioskFullscreen}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>Keluar Layar Penuh</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Camera Frame Container */}
+            <div className="relative w-full aspect-[4/3] bg-slate-950 rounded-2xl overflow-hidden shadow-inner flex items-center justify-center border-4 border-slate-100">
             <video
               ref={videoRef}
               autoPlay
@@ -804,45 +857,47 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
           )}
         </div>
 
-        {/* Right Viewport: Live Auto-Scan Status & Today's Recent Feed (5 cols) */}
-        <div className="lg:col-span-5 space-y-4">
-          {/* Status Card */}
-          <div className="bg-white p-6 rounded-2xl border border-slate-200">
-            <h3 className="text-sm font-bold text-slate-800 mb-3 flex items-center gap-2">
-              <ScanFace className="w-4 h-4 text-emerald-600" />
-              <span>Status Pemindaian Otomatis</span>
-            </h3>
+        {/* Right Viewport: Live Auto-Scan Status & Today's Recent Feed */}
+        <div className={`${isKioskFullscreen ? 'lg:col-span-4' : 'lg:col-span-5'} space-y-4`}>
+          {/* Status Card (hidden in Kiosk Fullscreen so only camera & recent feed remain) */}
+          {!isKioskFullscreen && (
+            <div className="bg-white p-6 rounded-2xl border border-slate-200">
+              <h3 className="text-sm font-bold text-slate-800 mb-3 flex items-center gap-2">
+                <ScanFace className="w-4 h-4 text-emerald-600" />
+                <span>Status Pemindaian Otomatis</span>
+              </h3>
 
-            {isProcessingAttendance ? (
-              <div className="p-5 rounded-xl bg-emerald-50 border border-emerald-200 text-center space-y-2">
-                <Sparkles className="w-8 h-8 text-emerald-600 animate-spin mx-auto" />
-                <p className="text-sm font-bold text-emerald-900">Memproses Presensi...</p>
-                <p className="text-xs text-emerald-700">Mencatat hasil ke database &amp; menampilkan notifikasi.</p>
-              </div>
-            ) : !cameraActive ? (
-              <div className="p-5 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500">
-                Nyalakan kamera untuk memulai absensi otomatis dengan tantangan gerakan acak.
-              </div>
-            ) : faceDetectedInFrame ? (
-              <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-3">
-                <ShieldCheck className="w-6 h-6 text-amber-700 shrink-0 mt-0.5" />
-                <div>
-                  <p className="text-sm font-bold text-amber-950">
-                    {liveness.awaitingFrontal ? 'Hadap Lurus ke Kamera' : `Tantangan ${stepLabel}`}
-                  </p>
-                  <p className="text-xs text-amber-900 mt-0.5">{livenessMessage}</p>
+              {isProcessingAttendance ? (
+                <div className="p-5 rounded-xl bg-emerald-50 border border-emerald-200 text-center space-y-2">
+                  <Sparkles className="w-8 h-8 text-emerald-600 animate-spin mx-auto" />
+                  <p className="text-sm font-bold text-emerald-900">Memproses Presensi...</p>
+                  <p className="text-xs text-emerald-700">Mencatat hasil ke database &amp; menampilkan notifikasi.</p>
                 </div>
-              </div>
-            ) : (
-              <div className="p-5 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center">
-                <ScanFace className="w-9 h-9 mx-auto text-slate-300 mb-2 stroke-[1.5]" />
-                <p className="text-sm font-semibold text-slate-700">Menunggu Wajah Siswa</p>
-                <p className="text-xs text-slate-400 mt-1">
-                  Siswa menghadap kamera lalu mengikuti 2 instruksi acak (tengok kiri/kanan, kedip 1x, atau kedip 2x) dalam batas waktu 7 detik per langkah.
-                </p>
-              </div>
-            )}
-          </div>
+              ) : !cameraActive ? (
+                <div className="p-5 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500">
+                  Nyalakan kamera untuk memulai absensi otomatis dengan tantangan gerakan acak.
+                </div>
+              ) : faceDetectedInFrame ? (
+                <div className="p-5 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-3">
+                  <ShieldCheck className="w-6 h-6 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-bold text-amber-950">
+                      {liveness.awaitingFrontal ? 'Hadap Lurus ke Kamera' : `Tantangan ${stepLabel}`}
+                    </p>
+                    <p className="text-xs text-amber-900 mt-0.5">{livenessMessage}</p>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-5 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center">
+                  <ScanFace className="w-9 h-9 mx-auto text-slate-300 mb-2 stroke-[1.5]" />
+                  <p className="text-sm font-semibold text-slate-700">Menunggu Wajah Siswa</p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Siswa menghadap kamera lalu mengikuti 2 instruksi acak (tengok kiri/kanan, kedip 1x, atau kedip 2x) dalam batas waktu 7 detik per langkah.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Recent Attendance Live Feed */}
           <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-sm">
@@ -856,7 +911,7 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
                 Belum ada siswa yang tercatat hadir hari ini.
               </p>
             ) : (
-              <div className="space-y-2.5">
+              <div className={`space-y-2.5 ${isKioskFullscreen ? 'max-h-[calc(100vh-12rem)] overflow-y-auto pr-1' : ''}`}>
                 {recentAttendances.map((rec) => {
                   const isLate = rec.status === 'Terlambat';
                   const isIzin = rec.status === 'Izin';
@@ -897,240 +952,27 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
             )}
           </div>
 
-          {/* Quick Rules Card */}
-          <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/60 text-xs text-emerald-950 space-y-1.5">
-            <div className="flex items-center gap-1.5 font-bold text-emerald-900">
-              <Clock className="w-4 h-4 text-emerald-700" />
-              <span>Ketentuan Presensi Anti-Video Palsu:</span>
+          {/* Quick Rules Card (hidden in Kiosk Fullscreen) */}
+          {!isKioskFullscreen && (
+            <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/60 text-xs text-emerald-950 space-y-1.5">
+              <div className="flex items-center gap-1.5 font-bold text-emerald-900">
+                <Clock className="w-4 h-4 text-emerald-700" />
+                <span>Ketentuan Presensi Anti-Video Palsu:</span>
+              </div>
+              <p>
+                • Wajib menyelesaikan <b>2 tantangan gerakan acak</b> (tengok kiri/kanan, kedip 1x, atau kedip 2x) dalam 7 detik per langkah.
+              </p>
+              <p>
+                • Jika waktu habis atau wajah hilang dari frame, sistem otomatis mengacak ulang tantangan baru.
+              </p>
+              <p>
+                • Absensi setelah pukul <b className="font-mono tabular-nums">{lateCutoffTime} WIB</b> otomatis berstatus <b>Terlambat</b>.
+              </p>
             </div>
-            <p>
-              • Wajib menyelesaikan <b>2 tantangan gerakan acak</b> (tengok kiri/kanan, kedip 1x, atau kedip 2x) dalam 7 detik per langkah.
-            </p>
-            <p>
-              • Jika waktu habis atau wajah hilang dari frame, sistem otomatis mengacak ulang tantangan baru.
-            </p>
-            <p>
-              • Absensi setelah pukul <b className="font-mono tabular-nums">{lateCutoffTime} WIB</b> otomatis berstatus <b>Terlambat</b>.
-            </p>
-          </div>
+          )}
+        </div>
         </div>
       </div>
-
-      {/* MODAL: Input Absensi Manual (Izin, Sakit, Hadir, Terlambat) */}
-      {isManualModalOpen && (() => {
-        const manualClassOptions = [
-          'Semua Kelas',
-          ...Array.from(new Set(allStudents.map((s) => s.class_name).filter(Boolean))).sort(),
-        ];
-        const filteredManualStudents = allStudents.filter((s) => {
-          if (manualClassFilter !== 'Semua Kelas' && s.class_name !== manualClassFilter) {
-            return false;
-          }
-          if (manualSearch.trim()) {
-            const q = manualSearch.trim().toLowerCase();
-            return (
-              s.name.toLowerCase().includes(q) ||
-              s.nis.toLowerCase().includes(q) ||
-              s.class_name.toLowerCase().includes(q)
-            );
-          }
-          return true;
-        });
-
-        const reasonPresets =
-          manualStatus === 'Sakit'
-            ? ['Demam / Kurang Sehat', 'Surat Keterangan Dokter', 'Rawat Jalan / Istirahat']
-            : manualStatus === 'Izin'
-            ? ['Izin Keperluan Keluarga', 'Dispensasi Lomba / Sekolah', 'Urusan Pribadi']
-            : [];
-
-        const manualHoliday = getHolidayInfoForDate(manualDate, settings);
-        const isManualDateLocked = manualHoliday.isHoliday && manualHoliday.blockAttendance;
-
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-            <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
-              <div className="px-6 py-4 bg-emerald-900 text-white flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2">
-                  <ClipboardPenLine className="w-5 h-5 text-emerald-300" />
-                  <div>
-                    <h3 className="font-bold text-base">Absensi Manual Siswa (Izin / Sakit)</h3>
-                    <p className="text-[11px] text-emerald-200">
-                      Catat siswa yang berhalangan hadir karena izin, sakit, atau presensi manual lainnya.
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsManualModalOpen(false)}
-                  className="p-1 rounded-lg text-emerald-200 hover:text-white hover:bg-emerald-800 cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <form onSubmit={handleManualSubmit} className="p-6 space-y-4 overflow-y-auto">
-                {/* Filter & Search Student */}
-                <div className="space-y-2">
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
-                    Cari &amp; Pilih Siswa *
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={manualSearch}
-                        onChange={(e) => setManualSearch(e.target.value)}
-                        placeholder="Cari nama atau NIS..."
-                        className="w-full pl-8 pr-3 py-2 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white"
-                      />
-                    </div>
-                    <select
-                      value={manualClassFilter}
-                      onChange={(e) => setManualClassFilter(e.target.value)}
-                      className="w-full px-3 py-2 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    >
-                      {manualClassOptions.map((cls) => (
-                        <option key={cls} value={cls}>
-                          {cls}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <select
-                    value={manualStudentId}
-                    onChange={(e) => setManualStudentId(e.target.value ? Number(e.target.value) : '')}
-                    required
-                    className="w-full px-3.5 py-2.5 text-xs text-slate-800 bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                  >
-                    <option value="">
-                      {filteredManualStudents.length === 0
-                        ? '-- Tidak ada siswa cocok --'
-                        : `-- Pilih Siswa (${filteredManualStudents.length} tersedia) --`}
-                    </option>
-                    {filteredManualStudents.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} ({s.nis} - {s.class_name})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {/* Date & Status */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
-                  <div>
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                      Tanggal *
-                    </label>
-                    <input
-                      type="date"
-                      value={manualDate}
-                      onChange={(e) => setManualDate(e.target.value)}
-                      required
-                      className="w-full px-3 py-2 text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-                  </div>
-
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                      Status Kehadiran *
-                    </label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {(
-                        [
-                          { value: 'Izin', activeClass: 'bg-blue-600 text-white border-blue-600' },
-                          { value: 'Sakit', activeClass: 'bg-violet-600 text-white border-violet-600' },
-                          { value: 'Hadir', activeClass: 'bg-emerald-600 text-white border-emerald-600' },
-                          { value: 'Terlambat', activeClass: 'bg-amber-600 text-white border-amber-600' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => setManualStatus(opt.value)}
-                          className={`py-2 px-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
-                            manualStatus === opt.value
-                              ? opt.activeClass
-                              : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {opt.value}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Notes + Quick Presets */}
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                    Keterangan / Alasan {manualStatus === 'Izin' || manualStatus === 'Sakit' ? `(${manualStatus})` : ''}
-                  </label>
-                  <input
-                    type="text"
-                    value={manualNotes}
-                    onChange={(e) => setManualNotes(e.target.value)}
-                    placeholder={
-                      manualStatus === 'Sakit'
-                        ? 'Contoh: Demam, surat keterangan dokter'
-                        : manualStatus === 'Izin'
-                        ? 'Contoh: Izin acara keluarga, dispensasi lomba'
-                        : 'Catatan tambahan absensi manual'
-                    }
-                    className="w-full px-3.5 py-2.5 text-xs text-slate-800 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                  />
-                  {reasonPresets.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 mt-2">
-                      {reasonPresets.map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setManualNotes(preset)}
-                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium transition-colors cursor-pointer"
-                        >
-                          {preset}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {manualHoliday.isHoliday && (
-                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5">
-                    <CalendarOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                    <span>
-                      Tanggal <b>{formatIndonesianShortDate(manualDate)}</b> adalah hari libur (<b>{manualHoliday.name}</b>).{' '}
-                      {isManualDateLocked
-                        ? 'Penguncian absensi hari libur sedang aktif sehingga penyimpanan absensi pada tanggal ini diblokir.'
-                        : 'Anda tetap dapat mencatat manual karena penguncian hari libur tidak diaktifkan.'}
-                    </span>
-                  </div>
-                )}
-
-                <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-100">
-                  <button
-                    type="button"
-                    onClick={() => setIsManualModalOpen(false)}
-                    className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
-                  >
-                    Batal
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={manualSubmitting || isManualDateLocked}
-                    className="flex items-center gap-2 px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
-                  >
-                    <CheckCircle className="w-4 h-4" />
-                    <span>{manualSubmitting ? 'Menyimpan...' : `Simpan Status ${manualStatus}`}</span>
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        );
-      })()}
     </div>
   );
 };

@@ -195,7 +195,7 @@ export const showUnrecognizedAlert = () => {
     ...emeraldBase,
     icon: 'error',
     title: 'Siswa Tidak Terdaftar',
-    text: 'Wajah tidak dikenali atau belum terdaftar di database siswa. Silakan daftarkan wajah di menu Data Siswa atau gunakan Input Absensi Manual.',
+    text: 'Wajah tidak dikenali atau belum terdaftar di database siswa. Silakan daftarkan wajah di menu Data Siswa atau gunakan menu Absensi Manual.',
     timer: 3200,
     timerProgressBar: true,
     confirmButtonText: 'Coba Lagi',

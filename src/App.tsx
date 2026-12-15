@@ -5,6 +5,7 @@ import { SettingsModal } from './components/SettingsModal.tsx';
 import { LoginPage } from './pages/LoginPage.tsx';
 import { DashboardPage } from './pages/DashboardPage.tsx';
 import { AbsensiPage } from './pages/AbsensiPage.tsx';
+import { AbsensiManualPage } from './pages/AbsensiManualPage.tsx';
 import { DataSiswaPage } from './pages/DataSiswaPage.tsx';
 import { AkunSiswaPage } from './pages/AkunSiswaPage.tsx';
 import { RekapAbsensiPage } from './pages/RekapAbsensiPage.tsx';
@@ -280,6 +281,13 @@ export default function App() {
           {activeTab === 'absensi' && (
             <AbsensiPage
               key={`absensi-${dataRefreshKey}`}
+              settings={settings}
+            />
+          )}
+
+          {activeTab === 'absensi-manual' && (
+            <AbsensiManualPage
+              key={`absensi-manual-${dataRefreshKey}`}
               settings={settings}
             />
           )}
