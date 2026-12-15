@@ -1,18 +1,49 @@
-import Database from 'better-sqlite3';
+import { createRequire } from 'module';
+import type BetterSqlite3 from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
 import path from 'path';
 import fs from 'fs';
 
-const dbDir = path.resolve(process.cwd(), 'data');
-if (!fs.existsSync(dbDir)) {
-  fs.mkdirSync(dbDir, { recursive: true });
+const require = createRequire(import.meta.url);
+
+export const isServerlessRuntime = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+
+let sqliteInstance: BetterSqlite3.Database | null = null;
+
+export function getDb(): BetterSqlite3.Database {
+  if (sqliteInstance) {
+    return sqliteInstance;
+  }
+
+  if (isServerlessRuntime) {
+    throw new Error(
+      'SQLite lokal tidak didukung di lingkungan serverless Vercel. Gunakan database Supabase.'
+    );
+  }
+
+  const dbDir = path.resolve(process.cwd(), 'data');
+  if (!fs.existsSync(dbDir)) {
+    fs.mkdirSync(dbDir, { recursive: true });
+  }
+
+  const Database = require('better-sqlite3') as typeof BetterSqlite3;
+  const dbPath = path.join(dbDir, 'absensi.db');
+  sqliteInstance = new Database(dbPath);
+
+  // Enable foreign key constraints
+  sqliteInstance.pragma('foreign_keys = ON');
+  return sqliteInstance;
 }
 
-const dbPath = path.join(dbDir, 'absensi.db');
-export const db = new Database(dbPath);
-
-// Enable foreign key constraints
-db.pragma('foreign_keys = ON');
+export const db: BetterSqlite3.Database = new Proxy({} as BetterSqlite3.Database, {
+  get(_target, prop) {
+    const instance = getDb() as unknown as Record<PropertyKey, unknown>;
+    const value = instance[prop];
+    return typeof value === 'function' ? value.bind(instance) : value;
+  },
+});
 
 export function initDatabase() {
   db.exec(`

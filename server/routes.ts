@@ -1,7 +1,7 @@
 import express, { Request, Response, Router } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { db } from './db.js';
+import { db, isServerlessRuntime } from './db.js';
 import { getWIBDateString, getWIBTimeString, getWIBDayInfo } from './timezone.js';
 import {
   parseSettingsFromRows,
@@ -71,8 +71,53 @@ function verifyStudentToken(authHeader?: string): { student_id: number; nis: str
   }
 }
 
-// Middleware: Parse JSON (increased limit to support full backup/restore payloads)
-apiRouter.use(express.json({ limit: '25mb' }));
+// Middleware: Parse JSON safely across both Node Express and Vercel serverless
+const jsonParser = express.json({ limit: '25mb' });
+apiRouter.use((req, res, next) => {
+  if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) {
+    next();
+    return;
+  }
+  jsonParser(req, res, next);
+});
+
+apiRouter.get('/health', (_req: Request, res: Response) => {
+  res.json({ ok: true, serverless: isServerlessRuntime });
+});
+
+// On serverless platforms (Vercel), SQLite is unavailable so Supabase must be ready
+apiRouter.use(async (req: Request, res: Response, next) => {
+  if (!isServerlessRuntime) {
+    next();
+    return;
+  }
+
+  if (
+    req.path === '/health' ||
+    req.path === '/supabase/status' ||
+    req.path === '/supabase/sync' ||
+    req.path === '/supabase/schema'
+  ) {
+    next();
+    return;
+  }
+
+  if (!(await isSupabaseActive())) {
+    const status = await checkSupabaseStatus(false);
+    res.status(503).json({
+      success: false,
+      message:
+        status.missingTables.length > 0
+          ? `Database Supabase belum siap (tabel belum tersedia: ${status.missingTables.join(', ')}). Jalankan script supabase_schema.sql di SQL Editor Supabase terlebih dahulu.`
+          : status.errorMessage ||
+            'Koneksi Supabase belum aktif. Periksa Environment Variables SUPABASE_URL dan SUPABASE_PUBLISHABLE_KEY di Vercel.',
+      supabaseStatus: status,
+    });
+    return;
+  }
+
+  next();
+});
 
 async function sendStoreResult(
   res: Response,
