@@ -342,6 +342,18 @@ export async function supabaseListStudents(params: {
     accountMap.set(acc.student_id, acc);
   }
 
+  const legacyFacePhotoIds = students
+    .filter((s) => typeof s.photo_url === 'string' && s.photo_url.startsWith('data:image/'))
+    .map((s) => s.id);
+  if (legacyFacePhotoIds.length > 0) {
+    for (let i = 0; i < legacyFacePhotoIds.length; i += 200) {
+      await supabase
+        .from('students')
+        .update({ photo_url: null })
+        .in('id', legacyFacePhotoIds.slice(i, i + 200));
+    }
+  }
+
   const classes = Array.from(
     new Set(students.map((s) => s.class_name).filter((c) => Boolean(c && c.trim())))
   ).sort((a, b) => a.localeCompare(b));
@@ -352,8 +364,13 @@ export async function supabaseListStudents(params: {
   const enriched = students
     .map((s) => {
       const acc = accountMap.get(s.id);
+      const cleanPhotoUrl =
+        typeof s.photo_url === 'string' && s.photo_url.startsWith('data:image/')
+          ? null
+          : s.photo_url;
       return {
         ...s,
+        photo_url: cleanPhotoUrl,
         face_samples_count: faceCountMap.get(s.id) || 0,
         account_id: acc ? acc.id : null,
         account_username: acc ? acc.username : null,
@@ -952,7 +969,7 @@ export async function supabaseSaveFaceSamples(
   body: Record<string, unknown>
 ): Promise<StoreResult> {
   const studentId = Number(rawStudentId);
-  const { descriptors, photo_url } = body;
+  const { descriptors } = body;
 
   if (!Array.isArray(descriptors) || descriptors.length === 0) {
     return {
@@ -972,13 +989,6 @@ export async function supabaseSaveFaceSamples(
     sample_index: idx + 1,
   }));
   await insertInBatches('face_data', faceRows);
-
-  if (photo_url) {
-    await supabase
-      .from('students')
-      .update({ photo_url: String(photo_url) })
-      .eq('id', studentId);
-  }
 
   return {
     statusCode: 200,
@@ -1469,6 +1479,61 @@ export async function supabaseGetTrendStats(): Promise<StoreResult> {
   });
 
   return { statusCode: 200, body: { success: true, trends } };
+}
+
+export async function supabaseListLeaveNotifications(limit = 20): Promise<StoreResult> {
+  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
+
+  const { data: rows, error } = await supabase
+    .from('attendances')
+    .select(
+      'id, student_id, date, time, status, method, notes, created_at, students!inner(name, nis, class_name, photo_url)'
+    )
+    .in('status', ['Izin', 'Sakit'])
+    .order('created_at', { ascending: false })
+    .order('date', { ascending: false })
+    .order('time', { ascending: false })
+    .limit(safeLimit);
+
+  if (error) {
+    return { statusCode: 500, body: { success: false, message: error.message } };
+  }
+
+  const typedRows = (rows || []) as unknown as Array<{
+    id: number;
+    student_id: number;
+    date: string;
+    time: string;
+    status: 'Izin' | 'Sakit';
+    method: 'face' | 'manual';
+    notes: string | null;
+    created_at: string;
+    students: {
+      name: string;
+      nis: string;
+      class_name: string;
+      photo_url: string | null;
+    } | null;
+  }>;
+
+  const notifications = typedRows.map((row) => ({
+    id: row.id,
+    student_id: row.student_id,
+    student_name: row.students?.name || '',
+    nis: row.students?.nis || '',
+    class_name: row.students?.class_name || '',
+    photo_url: row.students?.photo_url || null,
+    status: row.status,
+    date: row.date,
+    time: row.time,
+    notes: row.notes || '',
+    created_at: row.created_at,
+  }));
+
+  return {
+    statusCode: 200,
+    body: { success: true, notifications },
+  };
 }
 
 // ==========================================

@@ -177,7 +177,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
   const [capturedDescriptors, setCapturedDescriptors] = useState<number[][]>([]);
   const [isCapturingSamples, setIsCapturingSamples] = useState(false);
   const [captureProgress, setCaptureProgress] = useState(0);
-  const [capturedPhotoUrl, setCapturedPhotoUrl] = useState<string | null>(null);
   const [faceReadyInPreview, setFaceReadyInPreview] = useState(false);
   const [blinkHint, setBlinkHint] = useState('Posisikan wajah menghadap kamera...');
   const [blinkProgress, setBlinkProgress] = useState(0);
@@ -356,7 +355,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
     try {
       const payload = {
         ...formData,
-        photo_url: capturedPhotoUrl || formData.photo_url,
         descriptors: capturedDescriptors,
         create_account: createAccountWithStudent,
         account_username: createAccountWithStudent ? addAccountData.username.trim() : undefined,
@@ -387,7 +385,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
         setAccountUsernameEdited(false);
         setAddAccountData({ username: '', password: DEFAULT_STUDENT_PASSWORD, is_active: true });
         setCapturedDescriptors([]);
-        setCapturedPhotoUrl(null);
         fetchStudents();
       } else {
         showError('Gagal Menambah Siswa', data.message);
@@ -605,27 +602,14 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
             setBlinkHint('Kedipan terverifikasi! Menyimpan sampel wajah...');
             isCapturingRef.current = true;
             setIsCapturingSamples(true);
-            setCaptureProgress(35);
+            setCaptureProgress(50);
 
-            // Capture snapshot photo right away
-            const tempCanvas = document.createElement('canvas');
-            tempCanvas.width = videoWidth;
-            tempCanvas.height = videoHeight;
-            const tempCtx = tempCanvas.getContext('2d');
-            let photoData = '';
-            if (tempCtx) {
-              tempCtx.drawImage(video, 0, 0, videoWidth, videoHeight);
-              photoData = tempCanvas.toDataURL('image/jpeg', 0.85);
-            }
-
-            setCaptureProgress(70);
             const descriptor = await extractDescriptorFromLandmarks(video, mpFrame.landmarks);
             setCaptureProgress(100);
 
             if (descriptor) {
               const sample = [Array.from(descriptor)];
               setCapturedDescriptors(sample);
-              if (photoData) setCapturedPhotoUrl(photoData);
 
               if (selectedStudent && isFaceCaptureModalOpen) {
                 try {
@@ -634,7 +618,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
                       descriptors: sample,
-                      photo_url: photoData || capturedPhotoUrl,
                     }),
                   });
                   const data = await res.json();
@@ -701,7 +684,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
     isAddModalOpen,
     isFaceCaptureModalOpen,
     selectedStudent,
-    capturedPhotoUrl,
     stopFaceCamera,
     resetCaptureLiveness,
   ]);
@@ -726,7 +708,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
           if (detection && detection.descriptor) {
             const sample = [Array.from(detection.descriptor)];
             setCapturedDescriptors(sample);
-            setCapturedPhotoUrl(dataUrl);
 
             // If in dedicated Face Capture Modal for existing student
             if (selectedStudent && isFaceCaptureModalOpen) {
@@ -735,7 +716,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                   descriptors: sample,
-                  photo_url: dataUrl,
                 }),
               });
               const data = await res.json();
@@ -928,7 +908,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
               setShowAddAccountPassword(false);
               setAddAccountData({ username: '', password: DEFAULT_STUDENT_PASSWORD, is_active: true });
               setCapturedDescriptors([]);
-              setCapturedPhotoUrl(null);
               setIsAddModalOpen(true);
             }}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors cursor-pointer"

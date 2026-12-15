@@ -147,6 +147,9 @@ export function initDatabase() {
     db.exec('ALTER TABLE students ADD COLUMN password_hash TEXT');
   }
 
+  // Clear legacy face-capture snapshots previously stored as student profile photos
+  db.exec("UPDATE students SET photo_url = NULL WHERE photo_url LIKE 'data:image/%'");
+
   // Seed default admin user (username: admin, password: admin123)
   const existingAdmin = db.prepare('SELECT id FROM users WHERE username = ?').get('admin');
   if (!existingAdmin) {

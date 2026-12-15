@@ -263,6 +263,7 @@ export default function App() {
           onLogout={handleAdminLogout}
           settings={settings}
           onOpenSettings={() => setIsSettingsModalOpen(true)}
+          onOpenRekap={() => setActiveTab('rekap')}
           aiReady={aiReady || isFaceApiReady()}
         />
 

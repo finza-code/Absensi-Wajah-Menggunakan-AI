@@ -1,14 +1,13 @@
 import React from 'react';
 import {
   LayoutDashboard,
-  ScanFace,
   User as UserIcon,
   School,
   X,
   CalendarCheck,
 } from 'lucide-react';
 
-export type StudentNavTab = 'dashboard' | 'absensi' | 'rekap' | 'profil';
+export type StudentNavTab = 'dashboard' | 'rekap' | 'profil';
 
 interface StudentSidebarProps {
   activeTab: StudentNavTab;
@@ -31,12 +30,6 @@ export const StudentSidebar: React.FC<StudentSidebarProps> = ({
       label: 'Dashboard',
       icon: LayoutDashboard,
       description: 'Status & Ringkasan',
-    },
-    {
-      id: 'absensi' as StudentNavTab,
-      label: 'Absensi',
-      icon: ScanFace,
-      description: 'Pemindai Wajah AI',
     },
     {
       id: 'rekap' as StudentNavTab,

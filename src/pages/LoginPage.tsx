@@ -8,7 +8,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { StudentSession, SystemSettings, User } from '../types/index.ts';
-import { showError } from '../utils/sweetalert.ts';
+import { showError, showQuickSuccess } from '../utils/sweetalert.ts';
 
 interface LoginPageProps {
   settings: SystemSettings;
@@ -45,10 +45,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
       if (res.ok && data.success) {
         if (data.accountType === 'admin' && data.user) {
+          await showQuickSuccess('Login Berhasil!', `Selamat datang, ${data.user.name}.`);
           onAdminLoginSuccess(data.user);
           return;
         }
         if (data.accountType === 'siswa' && data.token && data.student) {
+          await showQuickSuccess('Login Siswa Berhasil!', `Selamat datang, ${data.student.name}.`);
           onStudentLoginSuccess({
             token: data.token,
             student: data.student,

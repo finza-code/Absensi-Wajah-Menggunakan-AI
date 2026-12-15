@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <rect width="64" height="64" rx="16" fill="#064e3b" />
+  <rect x="4" y="4" width="56" height="56" rx="13" stroke="#34d399" stroke-opacity="0.25" stroke-width="2" />
+  <!-- Face scan corner brackets -->
+  <path d="M16 22V17C16 15.8954 16.8954 15 18 15H23" stroke="#34d399" stroke-width="3.2" stroke-linecap="round" />
+  <path d="M41 15H46C47.1046 15 48 15.8954 48 17V22" stroke="#34d399" stroke-width="3.2" stroke-linecap="round" />
+  <path d="M16 42V47C16 48.1046 16.8954 49 18 49H23" stroke="#34d399" stroke-width="3.2" stroke-linecap="round" />
+  <path d="M48 42V47C48 48.1046 47.1046 49 46 49H41" stroke="#34d399" stroke-width="3.2" stroke-linecap="round" />
+  <!-- Checkmark / Verified presence center -->
+  <circle cx="32" cy="32" r="10.5" fill="#10b981" fill-opacity="0.2" stroke="#6ee7b7" stroke-width="2.4" />
+  <path d="M27.2 32.2L30.5 35.5L37.2 28.5" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

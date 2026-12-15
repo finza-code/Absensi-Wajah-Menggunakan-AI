@@ -1,25 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  Camera,
-  CameraOff,
-  ScanFace,
-  Eye,
-  Volume2,
-  VolumeX,
   CheckCircle2,
   ClockAlert,
   AlertTriangle,
   Search,
   RotateCcw,
   RefreshCw,
-  UserCheck,
-  ShieldCheck,
   AlertCircle,
-  Loader2,
   KeyRound,
   Save,
   ArrowRight,
-  ArrowLeft,
   CalendarDays,
   HeartPulse,
   CalendarOff,
@@ -29,19 +19,6 @@ import {
   Send,
 } from 'lucide-react';
 import {
-  initFaceApi,
-  detectFaceMediaPipeVideo,
-  extractDescriptorFromLandmarks,
-  matchFaceToStudents,
-  updateChallengeLivenessFromResult,
-  createInitialChallengeLivenessState,
-  getChallengeMeta,
-  ChallengeLivenessState,
-  LivenessChallengeAction,
-  playAttendanceSound,
-} from '../utils/faceRecognition.ts';
-import {
-  showAttendanceSuccess,
   showDuplicateAlert,
   showSuccess,
   showError,
@@ -76,7 +53,6 @@ interface StudentPortalSummary {
 
 interface StudentPortalPayload {
   student: Student;
-  descriptors: number[][];
   todayDate: string;
   todayAttendance: AttendanceRecord | null;
   todayHoliday?: HolidayInfo;
@@ -145,13 +121,12 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   }, []);
 
   // =========================================================================
-  // AUTHENTICATED STUDENT DATA & FACE DESCRIPTORS
+  // AUTHENTICATED STUDENT DATA
   // =========================================================================
   const [portalData, setPortalData] = useState<StudentPortalPayload | null>(null);
   const [portalLoading, setPortalLoading] = useState(true);
   const [portalError, setPortalError] = useState<string | null>(null);
 
-  const studentDescriptorsRef = useRef<number[][]>([]);
   const activeStudentRef = useRef<Student>(studentSession.student);
 
   const fetchAuthenticatedPortal = useCallback(
@@ -177,7 +152,6 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
         }
 
         setPortalData(data);
-        studentDescriptorsRef.current = Array.isArray(data.descriptors) ? data.descriptors : [];
         activeStudentRef.current = data.student;
         onStudentUpdated(data.student);
       } catch {
@@ -193,375 +167,13 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
     fetchAuthenticatedPortal();
   }, [fetchAuthenticatedPortal]);
 
-  // =========================================================================
-  // VIEW 2: SCOPED SELF-SERVICE STUDENT FACE ATTENDANCE
-  // =========================================================================
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-
-  const [cameraActive, setCameraActive] = useState(false);
-  const [cameraError, setCameraError] = useState<string | null>(null);
-  const [modelLoading, setModelLoading] = useState(true);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-
-  const [liveness, setLiveness] = useState<ChallengeLivenessState>(() =>
-    createInitialChallengeLivenessState()
-  );
-  const [activeAction, setActiveAction] = useState<LivenessChallengeAction | null>(null);
-  const [livenessMessage, setLivenessMessage] = useState('Nyalakan kamera untuk memulai absensi');
-  const [livenessProgress, setLivenessProgress] = useState(0);
-  const [remainingSeconds, setRemainingSeconds] = useState(7);
-  const [stepLabel, setStepLabel] = useState('1/2');
-  const [faceDetectedInFrame, setFaceDetectedInFrame] = useState(false);
-  const [isProcessingAttendance, setIsProcessingAttendance] = useState(false);
-
-  const livenessRef = useRef<ChallengeLivenessState>(createInitialChallengeLivenessState());
-  const isProcessingRef = useRef(false);
-  const mismatchStreakRef = useRef(0);
-  const noFaceFramesRef = useRef(0);
-  const soundEnabledRef = useRef(soundEnabled);
-
-  useEffect(() => {
-    soundEnabledRef.current = soundEnabled;
-  }, [soundEnabled]);
-
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      try {
-        await initFaceApi('/models');
-        if (mounted) {
-          setModelLoading(false);
-        }
-      } catch (err) {
-        console.error('MediaPipe init error:', err);
-        if (mounted) {
-          setModelLoading(false);
-          setCameraError('Gagal memuat modul kamera AI.');
-        }
-      }
-    })();
-
-    return () => {
-      mounted = false;
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
-      }
-    };
-  }, []);
-
-  const resetLivenessState = useCallback(() => {
-    const initial = createInitialChallengeLivenessState(livenessRef.current?.challenges[0]);
-    livenessRef.current = initial;
-    mismatchStreakRef.current = 0;
-    noFaceFramesRef.current = 0;
-    setLiveness(initial);
-    setActiveAction(initial.challenges[0]);
-    setLivenessProgress(0);
-    setRemainingSeconds(7);
-    setStepLabel('1/2');
-    const firstMeta = getChallengeMeta(initial.challenges[0]);
-    setLivenessMessage(`Arahkan wajah ke kamera · Langkah 1/2: ${firstMeta.instruction}`);
-  }, []);
-
-  const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setCameraActive(false);
-    setFaceDetectedInFrame(false);
-    resetLivenessState();
-    if (canvasRef.current) {
-      const ctx = canvasRef.current.getContext('2d');
-      ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
-    }
-  }, [resetLivenessState]);
-
   const activeTodayDate = portalData?.todayDate || getWIBDateString();
   const activeHoliday: HolidayInfo =
     portalData?.todayHoliday ?? getHolidayInfoForDate(activeTodayDate, settings);
   const isAttendanceLocked = activeHoliday.isHoliday && activeHoliday.blockAttendance;
 
-  const startCamera = async () => {
-    if (isAttendanceLocked) {
-      await showError(
-        'Hari Libur Sekolah',
-        `Hari ini (${formatIndonesianShortDate(activeTodayDate)}) adalah ${activeHoliday.name}. Absensi wajah mandiri sedang ditutup.`
-      );
-      return;
-    }
-
-    setCameraError(null);
-    if (studentDescriptorsRef.current.length === 0) {
-      await showError(
-        'Sampel Wajah Belum Terdaftar',
-        'Wajah Anda belum direkam oleh Admin Sekolah. Silakan minta Admin mendaftarkan sampel wajah Anda terlebih dahulu.'
-      );
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          frameRate: { ideal: 30 },
-          facingMode: 'user',
-        },
-        audio: false,
-      });
-
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.onloadedmetadata = () => {
-          videoRef.current?.play();
-          setCameraActive(true);
-          resetLivenessState();
-        };
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Kamera tidak dapat diakses.';
-      setCameraError(`Izin kamera diperlukan: ${msg}`);
-    }
-  };
-
-  // Stop camera automatically when leaving Absensi tab or when holiday lock becomes active
-  useEffect(() => {
-    if ((activeTab !== 'absensi' || isAttendanceLocked) && cameraActive) {
-      stopCamera();
-    }
-  }, [activeTab, isAttendanceLocked, cameraActive, stopCamera]);
-
-  const autoSubmitAttendance = useCallback(
-    async (student: Student) => {
-      if (isProcessingRef.current) return;
-      isProcessingRef.current = true;
-      setIsProcessingAttendance(true);
-
-      try {
-        const res = await fetch('/api/attendance', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            student_id: student.id,
-            method: 'face',
-            notes: 'Presensi mandiri Portal Siswa',
-          }),
-        });
-
-        const data = await res.json();
-
-        if (res.status === 403 || data.isHoliday) {
-          if (soundEnabledRef.current) playAttendanceSound(true);
-          await fetchAuthenticatedPortal(true);
-          await showError(
-            'Hari Libur Sekolah',
-            data.message || 'Absensi ditutup karena hari ini merupakan hari libur.'
-          );
-        } else if (res.status === 409 || data.isDuplicate) {
-          if (soundEnabledRef.current) playAttendanceSound(true);
-          await fetchAuthenticatedPortal(true);
-          await showDuplicateAlert(
-            student.name,
-            data.existing?.time || 'Hari ini',
-            data.existing?.status || 'Tercatat'
-          );
-        } else if (data.success && data.record) {
-          const isLate = data.record.status === 'Terlambat';
-          if (soundEnabledRef.current) playAttendanceSound(isLate);
-
-          await fetchAuthenticatedPortal(true);
-
-          await showAttendanceSuccess({
-            studentName: data.record.student_name,
-            nis: data.record.nis,
-            className: data.record.class_name,
-            time: data.record.time,
-            status: data.record.status,
-            photoUrl: data.record.photo_url,
-          });
-        } else {
-          await showError('Gagal Mencatat Absensi', data.message || 'Terjadi kesalahan sistem.');
-        }
-      } catch {
-        await showError('Kesalahan Server', 'Tidak dapat mengirim absensi ke server.');
-      } finally {
-        resetLivenessState();
-        setTimeout(() => {
-          isProcessingRef.current = false;
-          setIsProcessingAttendance(false);
-        }, 1200);
-      }
-    },
-    [fetchAuthenticatedPortal, resetLivenessState]
-  );
-
-  const triggerFaceMismatchAlert = useCallback(async () => {
-    if (isProcessingRef.current) return;
-    isProcessingRef.current = true;
-    setIsProcessingAttendance(true);
-
-    if (soundEnabledRef.current) playAttendanceSound(true);
-    const current = activeStudentRef.current;
-    await showError(
-      'Wajah Tidak Cocok dengan Akun',
-      `Wajah yang terdeteksi tidak cocok dengan data wajah milik ${current.name} (NIS: ${current.nis}). Pastikan Anda menggunakan akun siswa Anda sendiri.`
-    );
-
-    resetLivenessState();
-    setTimeout(() => {
-      isProcessingRef.current = false;
-      setIsProcessingAttendance(false);
-    }, 1200);
-  }, [resetLivenessState]);
-
-  // Real-time MediaPipe recognition loop (strictly scoped to logged-in student)
-  useEffect(() => {
-    let animId: number;
-    let isDetecting = false;
-
-    const runRecognition = async () => {
-      if (!cameraActive || activeTab !== 'absensi' || !videoRef.current || !canvasRef.current) {
-        animId = requestAnimationFrame(runRecognition);
-        return;
-      }
-
-      if (isProcessingRef.current || isDetecting) {
-        animId = requestAnimationFrame(runRecognition);
-        return;
-      }
-
-      const video = videoRef.current;
-      const canvas = canvasRef.current;
-
-      if (video.readyState !== 4) {
-        animId = requestAnimationFrame(runRecognition);
-        return;
-      }
-
-      isDetecting = true;
-      try {
-        const videoWidth = video.videoWidth || 640;
-        const videoHeight = video.videoHeight || 480;
-        if (canvas.width !== videoWidth || canvas.height !== videoHeight) {
-          canvas.width = videoWidth;
-          canvas.height = videoHeight;
-        }
-
-        const mpFrame = await detectFaceMediaPipeVideo(video);
-        const ctx = canvas.getContext('2d');
-        if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-        if (mpFrame) {
-          noFaceFramesRef.current = 0;
-          setFaceDetectedInFrame(true);
-          const box = mpFrame.box;
-
-          if (ctx) {
-            ctx.save();
-            ctx.lineWidth = 3;
-            ctx.strokeStyle = livenessRef.current.isLive ? '#10b981' : '#f59e0b';
-            ctx.shadowColor = livenessRef.current.isLive ? '#10b981' : '#f59e0b';
-            ctx.shadowBlur = 10;
-            const r = 12;
-            ctx.beginPath();
-            ctx.moveTo(box.x + r, box.y);
-            ctx.lineTo(box.x + box.width - r, box.y);
-            ctx.quadraticCurveTo(box.x + box.width, box.y, box.x + box.width, box.y + r);
-            ctx.lineTo(box.x + box.width, box.y + box.height - r);
-            ctx.quadraticCurveTo(box.x + box.width, box.y + box.height, box.x + box.width - r, box.y + box.height);
-            ctx.lineTo(box.x + r, box.y + box.height);
-            ctx.quadraticCurveTo(box.x, box.y + box.height, box.x, box.y + box.height - r);
-            ctx.lineTo(box.x, box.y + r);
-            ctx.quadraticCurveTo(box.x, box.y, box.x + r, box.y);
-            ctx.stroke();
-            ctx.restore();
-          }
-
-          const livenessResult = updateChallengeLivenessFromResult(
-            livenessRef.current,
-            mpFrame.rawResult,
-            mpFrame.landmarks
-          );
-          livenessRef.current = livenessResult.updatedState;
-          setLiveness(livenessResult.updatedState);
-          setActiveAction(livenessResult.activeAction);
-          setLivenessMessage(livenessResult.message);
-          setLivenessProgress(livenessResult.progress);
-          setRemainingSeconds(livenessResult.remainingSeconds);
-          setStepLabel(livenessResult.stepLabel);
-
-          if (livenessResult.updatedState.isLive && !isProcessingRef.current) {
-            const descriptor = await extractDescriptorFromLandmarks(video, mpFrame.landmarks);
-            const currentStudent = activeStudentRef.current;
-            const ownDescriptors = studentDescriptorsRef.current;
-
-            if (descriptor && ownDescriptors.length > 0) {
-              const matchResult = matchFaceToStudents(
-                descriptor,
-                [
-                  {
-                    student_id: currentStudent.id,
-                    student_name: currentStudent.name,
-                    nis: currentStudent.nis,
-                    class_name: currentStudent.class_name,
-                    photo_url: currentStudent.photo_url,
-                    descriptors: ownDescriptors,
-                  },
-                ],
-                0.56
-              );
-
-              if (matchResult.match) {
-                mismatchStreakRef.current = 0;
-                await autoSubmitAttendance(currentStudent);
-              } else {
-                mismatchStreakRef.current += 1;
-                if (mismatchStreakRef.current >= 2) {
-                  await triggerFaceMismatchAlert();
-                }
-              }
-            }
-          }
-        } else {
-          noFaceFramesRef.current += 1;
-          if (noFaceFramesRef.current >= 10) {
-            setFaceDetectedInFrame(false);
-            if (!isProcessingRef.current) {
-              if (
-                livenessRef.current.stepStartedAt !== null ||
-                livenessRef.current.currentStepIndex > 0 ||
-                livenessRef.current.isLive
-              ) {
-                resetLivenessState();
-              } else {
-                setLivenessMessage('Arahkan wajah ke kamera untuk memulai tantangan...');
-                setLivenessProgress(0);
-              }
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Student portal frame error:', err);
-      } finally {
-        isDetecting = false;
-        animId = requestAnimationFrame(runRecognition);
-      }
-    };
-
-    animId = requestAnimationFrame(runRecognition);
-    return () => cancelAnimationFrame(animId);
-  }, [cameraActive, activeTab, autoSubmitAttendance, triggerFaceMismatchAlert, resetLivenessState]);
-
   // =========================================================================
-  // VIEW 3 & 4: REKAP & IZIN + PROFIL / PASSWORD STATE
+  // VIEW 2 & 3: REKAP & IZIN + PROFIL / PASSWORD STATE
   // =========================================================================
   const [statusFilter, setStatusFilter] = useState<'Semua' | 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit'>('Semua');
   const [monthFilter, setMonthFilter] = useState<string>('');
@@ -673,13 +285,11 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   };
 
   const handleStudentLogout = () => {
-    stopCamera();
     fetch('/api/student-auth/logout', { method: 'POST' }).catch(() => {});
     onLogout();
   };
 
   const activeStudent = portalData?.student || studentSession.student;
-  const faceCount = activeStudent.face_samples_count || 0;
   const todayAttendance = portalData?.todayAttendance || null;
   const recentOwnAttendances = (portalData?.attendances || []).slice(0, 5);
 
@@ -721,7 +331,6 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
           onNavigateTab={(tab) => setActiveTab(tab)}
           onLogout={handleStudentLogout}
           settings={settings}
-          aiReady={!modelLoading}
         />
 
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto space-y-6">
@@ -808,16 +417,6 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                 </section>
               )}
 
-              {/* Warning notice if student's face is not enrolled yet */}
-              {faceCount === 0 && !portalLoading && (
-                <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-center gap-2.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                  <span>
-                    Sampel wajah Anda belum terdaftar di sistem AI sekolah. Hubungi Admin Sekolah untuk merekam 1 sampel wajah agar Anda dapat melakukan absensi wajah mandiri.
-                  </span>
-                </div>
-              )}
-
               {activeHoliday.isHoliday && (
                 <section
                   aria-label="Informasi hari libur sekolah"
@@ -834,7 +433,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                       <p className="text-xs text-amber-900 mt-0.5 leading-relaxed">
                         {formatIndonesianShortDate(activeTodayDate)} ·{' '}
                         {isAttendanceLocked
-                          ? 'Absensi wajah mandiri sedang ditutup sesuai jadwal hari libur sekolah.'
+                          ? 'Kegiatan presensi sedang ditutup sesuai jadwal hari libur sekolah.'
                           : 'Hari ini terdaftar sebagai hari libur sekolah.'}
                       </p>
                     </div>
@@ -920,7 +519,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                           <span className="font-mono tabular-nums font-semibold text-slate-700">
                             {settings.late_cutoff_time || '07:15'} WIB
                           </span>
-                          . Lakukan pemindaian wajah sekarang untuk mencatat kehadiran.
+                          . Silakan lakukan absensi di sekolah atau ajukan izin/sakit jika berhalangan hadir.
                         </p>
                       </>
                     )}
@@ -943,24 +542,14 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                       <span>Absensi Ditutup</span>
                     </span>
                   ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('rekap')}
-                        className="px-4 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
-                      >
-                        <ClipboardPenLine className="w-4 h-4" />
-                        <span>Ajukan Izin / Sakit</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('absensi')}
-                        className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
-                      >
-                        <ScanFace className="w-4 h-4" />
-                        <span>Mulai Absensi Wajah</span>
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('rekap')}
+                      className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <ClipboardPenLine className="w-4 h-4" />
+                      <span>Ajukan Izin / Sakit</span>
+                    </button>
                   )}
                 </div>
               </section>
@@ -1110,453 +699,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
           )}
 
           {/* ================================================================ */}
-          {/* VIEW 2: ABSENSI WAJAH MANDIRI                                    */}
-          {/* ================================================================ */}
-          {activeTab === 'absensi' && (
-            <div className="space-y-6">
-              <div className="pb-4 border-b border-slate-200">
-                <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                  Absensi Wajah Mandiri
-                </h1>
-                <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                  Kamera akan mencocokkan wajah dengan akun <span className="font-semibold text-slate-700">{activeStudent.name}</span> (<span className="font-mono">NIS {activeStudent.nis}</span>) serta memverifikasi 2 tantangan gerakan acak.
-                </p>
-              </div>
-
-              {activeHoliday.isHoliday && (
-                <div className="p-4 sm:p-5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-100 border border-amber-200 text-amber-800 flex items-center justify-center shrink-0">
-                      <CalendarOff className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <h2 className="text-sm font-bold text-amber-950">
-                        Hari Libur Sekolah: {activeHoliday.name}
-                      </h2>
-                      <p className="text-xs text-amber-900 mt-0.5">
-                        {formatIndonesianShortDate(activeTodayDate)} ·{' '}
-                        {isAttendanceLocked
-                          ? 'Kamera absensi mandiri ditutup karena hari ini adalah hari libur sekolah.'
-                          : 'Hari ini adalah hari libur terjadwal.'}
-                      </p>
-                    </div>
-                  </div>
-                  {isAttendanceLocked && (
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-200 text-xs font-bold text-amber-900 shrink-0 self-start sm:self-center">
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Terkunci</span>
-                    </span>
-                  )}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
-                {/* Left: Camera Viewport (7 cols) */}
-                <div className="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="text-base font-bold text-slate-900">
-                        Kamera Verifikasi Wajah Siswa
-                      </h2>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        Arahkan wajah ke kamera dengan pencahayaan yang jelas.
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSoundEnabled(!soundEnabled)}
-                        className={`px-3 py-2 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          soundEnabled
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-slate-100 text-slate-600 border-slate-200'
-                        }`}
-                      >
-                        {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                        <span>{soundEnabled ? 'Suara Aktif' : 'Bisu'}</span>
-                      </button>
-
-                      {cameraActive ? (
-                        <button
-                          type="button"
-                          onClick={stopCamera}
-                          className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          <CameraOff className="w-4 h-4" />
-                          <span>Matikan Kamera</span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={startCamera}
-                          disabled={modelLoading || portalLoading || isAttendanceLocked}
-                          className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {isAttendanceLocked ? <Lock className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
-                          <span>
-                            {isAttendanceLocked
-                              ? 'Terkunci (Libur)'
-                              : modelLoading
-                              ? 'Menyiapkan AI...'
-                              : 'Nyalakan Kamera'}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {faceCount === 0 && !portalLoading && (
-                    <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-center gap-2.5">
-                      <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                      <span>
-                        Sampel wajah Anda belum terdaftar di sistem. Silakan hubungi Admin Sekolah untuk merekam 1 sampel wajah sebelum melakukan absensi mandiri.
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Camera Viewport */}
-                  <div className="relative w-full aspect-[4/3] bg-slate-950 rounded-xl overflow-hidden flex items-center justify-center border border-slate-200">
-                    <video
-                      ref={videoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className={`w-full h-full object-cover transform -scale-x-100 ${
-                        cameraActive ? 'block' : 'hidden'
-                      }`}
-                    />
-                    <canvas
-                      ref={canvasRef}
-                      className={`absolute inset-0 w-full h-full object-cover pointer-events-none transform -scale-x-100 ${
-                        cameraActive ? 'block' : 'hidden'
-                      }`}
-                    />
-
-                    {!cameraActive && (
-                      <div className="text-center p-6 max-w-sm">
-                        <div className="w-14 h-14 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center mx-auto mb-3 text-emerald-400">
-                          {isAttendanceLocked ? (
-                            <CalendarOff className="w-7 h-7 text-amber-400" />
-                          ) : (
-                            <ScanFace className="w-7 h-7" />
-                          )}
-                        </div>
-                        <h3 className="text-base font-bold text-white">
-                          {isAttendanceLocked
-                            ? `Absensi Ditutup · ${activeHoliday.name}`
-                            : 'Kamera Siap Memindai'}
-                        </h3>
-                        <p className="text-xs text-slate-300 mt-1.5 mb-4 leading-relaxed">
-                          {isAttendanceLocked
-                            ? 'Hari ini merupakan hari libur sekolah yang dijadwalkan sehingga kamera absensi dikunci.'
-                            : 'Nyalakan kamera, posisikan wajah Anda dengan jelas, lalu ikuti 2 tantangan gerakan acak untuk mencatat presensi hari ini.'}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={startCamera}
-                          disabled={modelLoading || portalLoading || faceCount === 0 || isAttendanceLocked}
-                          className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs transition-colors disabled:opacity-50 cursor-pointer"
-                        >
-                          {isAttendanceLocked
-                            ? 'Absensi Ditutup (Hari Libur)'
-                            : modelLoading
-                            ? 'Menyiapkan Modul AI...'
-                            : faceCount === 0
-                            ? 'Wajah Belum Terdaftar'
-                            : 'Mulai Absensi Sekarang'}
-                        </button>
-                      </div>
-                    )}
-
-                    {cameraError && (
-                      <div className="absolute inset-x-4 top-4 p-3 rounded-lg bg-rose-950/90 border border-rose-500/50 text-rose-100 text-xs flex items-center gap-2">
-                        <AlertCircle className="w-4 h-4 text-rose-300 shrink-0" />
-                        <span>{cameraError}</span>
-                      </div>
-                    )}
-
-                    {cameraActive && faceDetectedInFrame && !liveness.isLive && (
-                      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 pointer-events-none max-w-[92%]">
-                        <div className="px-4 py-2 rounded-lg bg-slate-950/85 border border-amber-400/50 text-white text-xs font-semibold flex items-center gap-2.5 whitespace-nowrap">
-                          {activeAction === 'turn_left' ? (
-                            <ArrowLeft className="w-4 h-4 text-amber-300 shrink-0" />
-                          ) : activeAction === 'turn_right' ? (
-                            <ArrowRight className="w-4 h-4 text-amber-300 shrink-0" />
-                          ) : activeAction === 'blink' || activeAction === 'blink_twice' ? (
-                            <Eye className="w-4 h-4 text-amber-300 shrink-0" />
-                          ) : (
-                            <ScanFace className="w-4 h-4 text-emerald-300 shrink-0" />
-                          )}
-                          <span className="font-mono tabular-nums text-amber-300">{stepLabel}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">{livenessMessage}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono tabular-nums text-amber-200">{remainingSeconds} dtk</span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Random Challenge Guidance Progress */}
-                  <div className="pt-1 space-y-2.5">
-                    {cameraActive && (
-                      <div className="grid grid-cols-2 gap-2">
-                        {liveness.challenges.map((challengeAction, idx) => {
-                          const meta = getChallengeMeta(challengeAction);
-                          const isDone = liveness.currentStepIndex > idx || liveness.isLive;
-                          const isCurrent = liveness.currentStepIndex === idx && !liveness.isLive;
-                          return (
-                            <div
-                              key={`${challengeAction}-${idx}`}
-                              className={`px-3 py-2 rounded-lg border text-xs flex items-center justify-between gap-2 ${
-                                isDone
-                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800 font-semibold'
-                                  : isCurrent
-                                  ? 'bg-amber-50 border-amber-200 text-amber-900 font-semibold'
-                                  : 'bg-slate-50 border-slate-200 text-slate-500'
-                              }`}
-                            >
-                              <span className="truncate font-mono tabular-nums">
-                                {idx + 1}. {meta.shortLabel}
-                              </span>
-                              {isDone ? (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              ) : isCurrent ? (
-                                <span className="text-[11px] font-mono tabular-nums text-amber-700 shrink-0">
-                                  {faceDetectedInFrame ? `${remainingSeconds}s` : 'Aktif'}
-                                </span>
-                              ) : null}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-slate-700 flex items-center gap-1.5">
-                        <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <span>{livenessMessage}</span>
-                      </span>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {cameraActive && (
-                          <button
-                            type="button"
-                            onClick={resetLivenessState}
-                            className="text-[11px] font-semibold text-slate-600 hover:text-emerald-700 inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <RotateCcw className="w-3 h-3" />
-                            <span>Acak Ulang</span>
-                          </button>
-                        )}
-                        <span className="font-mono tabular-nums font-bold text-emerald-700">
-                          {cameraActive ? `${livenessProgress}%` : '0%'}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                      <div
-                        className="h-full bg-emerald-600 transition-all duration-200 rounded-full"
-                        style={{ width: `${cameraActive ? livenessProgress : 0}%` }}
-                      />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right: Student Today Status, Live Feedback & Personal Recent Log (5 cols) */}
-                <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 flex flex-col justify-between gap-5">
-                  <div className="space-y-5">
-                    {/* Logged-In Student & Today's Check-In Status Card */}
-                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <StudentAvatar
-                          src={activeStudent.photo_url}
-                          name={activeStudent.name}
-                          sizeClass="w-11 h-11 text-xs"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-slate-900 truncate">{activeStudent.name}</p>
-                          <p className="text-xs text-slate-500 truncate">
-                            <span className="font-mono">{activeStudent.nis}</span> · {activeStudent.class_name}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        {todayAttendance ? (
-                          <>
-                            <p
-                              className={`text-xs font-bold flex items-center justify-end gap-1 ${
-                                todayAttendance.status === 'Terlambat'
-                                  ? 'text-amber-700'
-                                  : todayAttendance.status === 'Izin'
-                                  ? 'text-blue-700'
-                                  : todayAttendance.status === 'Sakit'
-                                  ? 'text-violet-700'
-                                  : 'text-emerald-700'
-                              }`}
-                            >
-                              {todayAttendance.status === 'Terlambat' ? (
-                                <ClockAlert className="w-3.5 h-3.5" />
-                              ) : todayAttendance.status === 'Izin' ? (
-                                <AlertTriangle className="w-3.5 h-3.5" />
-                              ) : todayAttendance.status === 'Sakit' ? (
-                                <HeartPulse className="w-3.5 h-3.5" />
-                              ) : (
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                              )}
-                              <span>{todayAttendance.status}</span>
-                            </p>
-                            <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
-                              {todayAttendance.time} WIB
-                            </p>
-                          </>
-                        ) : isAttendanceLocked ? (
-                          <p className="text-xs font-bold text-amber-800">Hari Libur</p>
-                        ) : (
-                          <p className="text-xs font-bold text-rose-700">Belum Absen</p>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Active Scan Feedback */}
-                    <div>
-                      <h2 className="text-base font-bold text-slate-900 mb-3">
-                        Status Pemindaian
-                      </h2>
-
-                      {isProcessingAttendance ? (
-                        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-3">
-                          <Loader2 className="w-6 h-6 text-emerald-700 animate-spin shrink-0" />
-                          <div>
-                            <p className="text-sm font-bold text-emerald-950">Memproses Kehadiran</p>
-                            <p className="text-xs text-emerald-800 mt-0.5">
-                              Menyimpan data absensi dan memverifikasi waktu kedatangan.
-                            </p>
-                          </div>
-                        </div>
-                      ) : isAttendanceLocked ? (
-                        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
-                          Absensi wajah mandiri sedang dikunci karena hari ini adalah <b>{activeHoliday.name}</b>.
-                        </div>
-                      ) : !cameraActive ? (
-                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-                          Tekan <b>Nyalakan Kamera</b> di panel kiri untuk memulai presensi mandiri menggunakan wajah Anda.
-                        </div>
-                      ) : faceDetectedInFrame ? (
-                        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-3">
-                          <ShieldCheck className="w-6 h-6 text-amber-700 shrink-0 mt-0.5" />
-                          <div>
-                            <p className="text-sm font-bold text-amber-950">
-                              {liveness.awaitingFrontal ? 'Hadap Lurus ke Kamera' : `Tantangan ${stepLabel}`}
-                            </p>
-                            <p className="text-xs text-amber-900 mt-0.5">
-                              {livenessMessage}
-                            </p>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex items-center gap-3">
-                          <ScanFace className="w-6 h-6 text-slate-400 shrink-0" />
-                          <div>
-                            <p className="text-sm font-semibold text-slate-800">Menunggu Wajah Siswa</p>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              Hadapkan wajah ke kamera lalu ikuti 2 tantangan gerakan acak.
-                            </p>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Logged-In Student's Recent Attendance Feed */}
-                    <div>
-                      <div className="flex items-center justify-between mb-3">
-                        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                          <UserCheck className="w-4 h-4 text-emerald-600" />
-                          <span>Riwayat Terbaru Saya</span>
-                        </h3>
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab('rekap')}
-                          className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
-                        >
-                          Lihat Rekap &amp; Izin
-                        </button>
-                      </div>
-
-                      {recentOwnAttendances.length === 0 ? (
-                        <div className="py-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
-                          Belum ada riwayat presensi yang tercatat pada akun Anda.
-                        </div>
-                      ) : (
-                        <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                          {recentOwnAttendances.map((rec) => {
-                            const isLate = rec.status === 'Terlambat';
-                            const isIzin = rec.status === 'Izin';
-                            const isSakit = rec.status === 'Sakit';
-                            return (
-                              <div
-                                key={rec.id}
-                                className="px-3.5 py-2.5 bg-white flex items-center justify-between gap-3"
-                              >
-                                <div className="min-w-0">
-                                  <p className="text-xs font-mono tabular-nums font-bold text-slate-900">
-                                    {rec.date}
-                                  </p>
-                                  <p className="text-[11px] text-slate-500 truncate">
-                                    {rec.method === 'face' ? 'AI Wajah' : 'Manual'} · {rec.notes || '-'}
-                                  </p>
-                                </div>
-
-                                <div className="text-right shrink-0">
-                                  <p
-                                    className={`text-[11px] font-bold flex items-center justify-end gap-1 ${
-                                      isLate
-                                        ? 'text-amber-700'
-                                        : isIzin
-                                        ? 'text-blue-700'
-                                        : isSakit
-                                        ? 'text-violet-700'
-                                        : 'text-emerald-700'
-                                    }`}
-                                  >
-                                    {isLate ? (
-                                      <ClockAlert className="w-3 h-3" />
-                                    ) : isIzin ? (
-                                      <AlertTriangle className="w-3 h-3" />
-                                    ) : isSakit ? (
-                                      <HeartPulse className="w-3 h-3" />
-                                    ) : (
-                                      <CheckCircle2 className="w-3 h-3" />
-                                    )}
-                                    <span>{rec.status}</span>
-                                  </p>
-                                  <p className="text-[11px] font-mono tabular-nums text-slate-500 mt-0.5">
-                                    {rec.time} WIB
-                                  </p>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Quiet Guidance Footer */}
-                  <div className="pt-4 border-t border-slate-200 text-xs text-slate-500 space-y-1">
-                    <p className="font-semibold text-slate-700">Panduan Singkat Anti-Video Palsu</p>
-                    <p>1. Kamera hanya mencatat presensi untuk akun yang sedang login ({activeStudent.nis}).</p>
-                    <p>2. Selesaikan 2 tantangan gerakan acak (tengok kiri/kanan, kedip 1x, atau kedip 2x) dalam 7 detik per langkah lalu hadap lurus.</p>
-                    <p>3. Buka menu <b>Rekap &amp; Izin</b> di sidebar untuk riwayat lengkap atau mengajukan izin/sakit.</p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* ================================================================ */}
-          {/* VIEW 3: REKAP ABSENSI & PENGAJUAN IZIN / SAKIT                   */}
+          {/* VIEW 2: REKAP ABSENSI & PENGAJUAN IZIN / SAKIT                   */}
           {/* ================================================================ */}
           {activeTab === 'rekap' && (() => {
             const leaveHoliday = getHolidayInfoForDate(leaveDate, settings);
@@ -1980,16 +1123,6 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                       <span>{activeStudent.class_name}</span>
                       <span aria-hidden="true">·</span>
                       <span>{activeStudent.gender === 'L' ? 'Laki-laki' : 'Perempuan'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={
-                          faceCount > 0
-                            ? 'text-emerald-700 font-semibold'
-                            : 'text-amber-700 font-semibold'
-                        }
-                      >
-                        {faceCount > 0 ? 'Data Wajah Aktif' : 'Wajah Belum Terdaftar'}
-                      </span>
                     </p>
                   </div>
                 </div>
@@ -2037,17 +1170,6 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                       </span>
                     )}
                   </div>
-
-                  {!todayAttendance && !isAttendanceLocked && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('absensi')}
-                      className="px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <ScanFace className="w-4 h-4" />
-                      <span>Absen Sekarang</span>
-                    </button>
-                  )}
 
                   <button
                     type="button"

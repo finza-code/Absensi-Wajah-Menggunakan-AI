@@ -22,6 +22,18 @@ export const showSuccess = (title: string, text?: string) => {
   });
 };
 
+export const showQuickSuccess = (title: string, text?: string) => {
+  return Swal.fire({
+    ...emeraldBase,
+    icon: 'success',
+    title,
+    text,
+    timer: 1400,
+    timerProgressBar: true,
+    showConfirmButton: false
+  });
+};
+
 export const showError = (title: string, text?: string) => {
   return Swal.fire({
     ...emeraldBase,

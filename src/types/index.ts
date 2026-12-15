@@ -120,3 +120,17 @@ export interface FaceDescriptorData {
   photo_url?: string;
   descriptor: number[];
 }
+
+export interface LeaveNotificationItem {
+  id: number;
+  student_id: number;
+  student_name: string;
+  nis: string;
+  class_name: string;
+  photo_url?: string | null;
+  status: 'Izin' | 'Sakit';
+  date: string;
+  time: string;
+  notes?: string;
+  created_at?: string;
+}

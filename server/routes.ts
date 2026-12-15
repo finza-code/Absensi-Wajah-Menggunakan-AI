@@ -1070,7 +1070,7 @@ apiRouter.post('/students/:id/face-samples', async (req: Request, res: Response)
     return;
   }
   const studentId = req.params.id;
-  const { descriptors, photo_url } = req.body;
+  const { descriptors } = req.body;
 
   if (!Array.isArray(descriptors) || descriptors.length === 0) {
     res.status(400).json({ success: false, message: 'Sampel wajah tidak valid.' });
@@ -1088,11 +1088,6 @@ apiRouter.post('/students/:id/face-samples', async (req: Request, res: Response)
   descriptors.forEach((desc: number[], idx: number) => {
     insertFace.run(studentId, JSON.stringify(desc), idx + 1);
   });
-
-  // Optionally update student photo
-  if (photo_url) {
-    db.prepare('UPDATE students SET photo_url = ? WHERE id = ?').run(photo_url, studentId);
-  }
 
   res.json({
     success: true,
@@ -1551,6 +1546,42 @@ apiRouter.get('/attendance/stats/trends', async (_req: Request, res: Response): 
   }
 
   res.json({ success: true, trends: days });
+});
+
+// Admin notification feed: recent student Izin / Sakit submissions
+apiRouter.get('/notifications/leave', async (req: Request, res: Response): Promise<void> => {
+  const limitParam = Math.min(Math.max(Number(req.query.limit) || 20, 1), 50);
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseListLeaveNotifications(limitParam)
+    );
+    return;
+  }
+
+  const notifications = db
+    .prepare(`
+      SELECT
+        a.id,
+        a.student_id,
+        s.name as student_name,
+        s.nis,
+        s.class_name,
+        s.photo_url,
+        a.status,
+        a.date,
+        a.time,
+        a.notes,
+        a.created_at
+      FROM attendances a
+      INNER JOIN students s ON a.student_id = s.id
+      WHERE a.status IN ('Izin', 'Sakit')
+      ORDER BY a.created_at DESC, a.date DESC, a.time DESC
+      LIMIT ?
+    `)
+    .all(limitParam);
+
+  res.json({ success: true, notifications });
 });
 
 // ==========================================

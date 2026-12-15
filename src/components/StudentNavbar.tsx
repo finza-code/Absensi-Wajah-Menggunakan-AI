@@ -3,8 +3,6 @@ import {
   Menu,
   Clock,
   Calendar,
-  CheckCircle2,
-  Loader2,
   PanelLeftClose,
   PanelLeftOpen,
   ChevronDown,
@@ -18,7 +16,7 @@ import {
 import { Student, SystemSettings } from '../types/index.ts';
 import { StudentNavTab } from './StudentSidebar.tsx';
 import { getWIBTimeString, getWIBDisplayDate } from '../utils/timezone.ts';
-import { showConfirm } from '../utils/sweetalert.ts';
+import { showConfirm, showQuickSuccess } from '../utils/sweetalert.ts';
 
 interface StudentNavbarProps {
   onOpenSidebar: () => void;
@@ -28,7 +26,6 @@ interface StudentNavbarProps {
   onNavigateTab?: (tab: StudentNavTab) => void;
   onLogout: () => void;
   settings: SystemSettings;
-  aiReady: boolean;
 }
 
 export const StudentNavbar: React.FC<StudentNavbarProps> = ({
@@ -39,7 +36,6 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
   onNavigateTab,
   onLogout,
   settings,
-  aiReady,
 }) => {
   const [currentTime, setCurrentTime] = useState<string>(() => `${getWIBTimeString()} WIB`);
   const [currentDate, setCurrentDate] = useState<string>(() => getWIBDisplayDate(new Date(), true));
@@ -117,6 +113,7 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
       'Batal'
     );
     if (confirmed) {
+      await showQuickSuccess('Logout Berhasil', 'Anda telah keluar dari portal siswa.');
       onLogout();
     }
   };
@@ -175,7 +172,7 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
         </div>
       </div>
 
-      {/* Right: Live WIB Date/Clock, AI Status, Fullscreen & Top-Right Student Profile */}
+      {/* Right: Live WIB Date/Clock, Fullscreen & Top-Right Student Profile */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 whitespace-nowrap shrink-0">
           <div className="flex items-center gap-1.5">
@@ -187,20 +184,6 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
             <Clock className="w-3.5 h-3.5 text-emerald-600" />
             <span>{currentTime}</span>
           </div>
-        </div>
-
-        <div className="hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/60 text-xs font-semibold text-emerald-800 whitespace-nowrap shrink-0">
-          {aiReady ? (
-            <>
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              <span>AI Aktif</span>
-            </>
-          ) : (
-            <>
-              <Loader2 className="w-3.5 h-3.5 text-emerald-600 animate-spin" />
-              <span>Memuat AI...</span>
-            </>
-          )}
         </div>
 
         {/* Fullscreen Button immediately left of Profile */}
