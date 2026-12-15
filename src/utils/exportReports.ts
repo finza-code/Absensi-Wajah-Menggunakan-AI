@@ -19,7 +19,6 @@ export interface ParsedImportStudentRow {
 export function exportToExcel(
   records: AttendanceRecord[],
   metadata: {
-    schoolName: string;
     academicYear: string;
     filterDate?: string;
     filterClass?: string;
@@ -33,7 +32,6 @@ export function exportToExcel(
 
   // Prepare header rows
   const data: Array<Array<string | number>> = [
-    [metadata.schoolName.toUpperCase()],
     ['LAPORAN REKAPITULASI PRESENSI SISWA'],
     [`Tahun Ajaran: ${metadata.academicYear} | Filter: ${metadata.filterClass || 'Semua Kelas'} | Tanggal: ${metadata.filterDate || 'Semua Periode'}`],
     [''],
@@ -91,7 +89,6 @@ export function exportToExcel(
 export function exportToPDF(
   records: AttendanceRecord[],
   metadata: {
-    schoolName: string;
     academicYear: string;
     filterDate?: string;
     filterClass?: string;
@@ -107,15 +104,15 @@ export function exportToPDF(
     format: 'a4'
   });
 
-  // School Header
+  // Report Header
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
+  doc.setFontSize(14);
   doc.setTextColor(6, 78, 59); // Forest green
-  doc.text(metadata.schoolName.toUpperCase(), 105, 18, { align: 'center' });
+  doc.text('LAPORAN REKAPITULASI KEHADIRAN SISWA', 105, 18, { align: 'center' });
 
-  doc.setFontSize(12);
+  doc.setFontSize(10.5);
   doc.setTextColor(30, 41, 59); // Slate 800
-  doc.text('LAPORAN REKAPITULASI KEHADIRAN SISWA BERBASIS AI FACE RECOGNITION', 105, 25, { align: 'center' });
+  doc.text('SISTEM PRESENSI BERBASIS AI FACE RECOGNITION', 105, 24, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
@@ -123,7 +120,7 @@ export function exportToPDF(
   doc.text(
     `Tahun Ajaran: ${metadata.academicYear}   |   Periode: ${metadata.filterDate || 'Semua Tanggal'}   |   Kelas: ${metadata.filterClass || 'Semua Kelas'}`,
     105,
-    31,
+    30,
     { align: 'center' }
   );
 
@@ -218,7 +215,6 @@ export function exportToPDF(
 export function exportStudentsToExcel(
   students: Student[],
   metadata: {
-    schoolName: string;
     academicYear: string;
     filterClass?: string;
   }
@@ -226,7 +222,6 @@ export function exportStudentsToExcel(
   const wb = XLSX.utils.book_new();
 
   const data: Array<Array<string | number>> = [
-    [metadata.schoolName.toUpperCase()],
     ['DATA INDUK SISWA (TANPA DATA WAJAH)'],
     [`Tahun Ajaran: ${metadata.academicYear} | Filter Kelas: ${metadata.filterClass || 'Semua Kelas'} | Total: ${students.length} Siswa`],
     [''],

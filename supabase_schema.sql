@@ -87,7 +87,7 @@ ON CONFLICT (username) DO NOTHING;
 INSERT INTO public.settings (key_name, value, description)
 VALUES
   ('late_cutoff_time', '07:15', 'Batas jam masuk sekolah, setelah jam ini dianggap Terlambat'),
-  ('school_name', 'SMK Negeri 1 Prestasi', 'Nama lembaga sekolah'),
+  ('school_name', '', 'Nama lembaga sekolah'),
   ('academic_year', '2026/2027', 'Tahun ajaran'),
   ('weekly_holidays', '[]', 'Daftar hari libur rutin mingguan (0=Minggu s/d 6=Sabtu)'),
   ('holidays', '[]', 'Daftar tanggal libur nasional/khusus sekolah'),

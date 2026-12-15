@@ -136,7 +136,7 @@ export function initDatabase() {
   `);
 
   insertSetting.run('late_cutoff_time', '07:15', 'Batas jam masuk sekolah, setelah jam ini dianggap Terlambat');
-  insertSetting.run('school_name', 'SMK Negeri 1 Prestasi', 'Nama lembaga sekolah');
+  insertSetting.run('school_name', '', 'Nama lembaga sekolah');
   insertSetting.run('academic_year', '2026/2027', 'Tahun ajaran');
   insertSetting.run('weekly_holidays', '[]', 'Daftar hari libur rutin mingguan (0=Minggu s/d 6=Sabtu)');
   insertSetting.run('holidays', '[]', 'Daftar tanggal libur nasional/khusus sekolah');

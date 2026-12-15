@@ -1811,6 +1811,129 @@ apiRouter.get('/student-portal/me', async (req: Request, res: Response): Promise
   });
 });
 
+apiRouter.post('/student-portal/leave', async (req: Request, res: Response): Promise<void> => {
+  const auth = verifyStudentToken(req.headers.authorization);
+  if (!auth) {
+    res.status(401).json({ success: false, message: 'Silakan login sebagai siswa terlebih dahulu.' });
+    return;
+  }
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseSubmitStudentLeave(auth.student_id, req.body || {})
+    );
+    return;
+  }
+
+  const { status: requestedStatus, date: requestedDate, notes } = req.body || {};
+  const cleanStatus =
+    requestedStatus === 'Sakit' ? 'Sakit' : requestedStatus === 'Izin' ? 'Izin' : null;
+  if (!cleanStatus) {
+    res.status(400).json({
+      success: false,
+      message: 'Jenis pengajuan harus berupa "Izin" atau "Sakit".',
+    });
+    return;
+  }
+
+  const cleanDate =
+    typeof requestedDate === 'string' && requestedDate.trim()
+      ? requestedDate.trim()
+      : getWIBDateString();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    res.status(400).json({ success: false, message: 'Format tanggal tidak valid (YYYY-MM-DD).' });
+    return;
+  }
+
+  const cleanNotes = String(notes ?? '').trim();
+  if (cleanNotes.length < 3) {
+    res.status(400).json({
+      success: false,
+      message: 'Alasan / keterangan izin atau sakit wajib diisi (minimal 3 karakter).',
+    });
+    return;
+  }
+
+  const student = db.prepare(`
+    SELECT s.id, s.nis, s.name, s.class_name, s.photo_url, sa.is_active
+    FROM student_accounts sa
+    INNER JOIN students s ON sa.student_id = s.id
+    WHERE s.id = ?
+  `).get(auth.student_id) as {
+    id: number;
+    nis: string;
+    name: string;
+    class_name: string;
+    photo_url?: string;
+    is_active: number;
+  } | undefined;
+
+  if (!student || student.is_active !== 1) {
+    res.status(401).json({ success: false, message: 'Akun siswa tidak aktif atau tidak ditemukan.' });
+    return;
+  }
+
+  const settingRows = db.prepare('SELECT key_name, value FROM settings').all() as {
+    key_name: string;
+    value: string;
+  }[];
+  const parsedSettings = parseSettingsFromRows(settingRows);
+  const holidayInfo = checkDateHoliday(cleanDate, parsedSettings);
+  if (holidayInfo.isHoliday && holidayInfo.blockAttendance) {
+    res.status(403).json({
+      success: false,
+      isHoliday: true,
+      holidayName: holidayInfo.name,
+      message: `Pengajuan ${cleanStatus} pada ${cleanDate} ditutup karena hari libur (${holidayInfo.name}).`,
+    });
+    return;
+  }
+
+  const existing = db.prepare(`
+    SELECT id, time, status, method FROM attendances
+    WHERE student_id = ? AND date = ?
+  `).get(student.id, cleanDate) as {
+    id: number;
+    time: string;
+    status: string;
+    method: string;
+  } | undefined;
+
+  if (existing) {
+    res.status(409).json({
+      success: false,
+      isDuplicate: true,
+      existing,
+      message: `Anda sudah memiliki catatan "${existing.status}" pada tanggal ${cleanDate} (pukul ${existing.time} WIB).`,
+    });
+    return;
+  }
+
+  const timeStr = getWIBTimeString();
+  const result = db.prepare(`
+    INSERT INTO attendances (student_id, date, time, status, method, notes)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(student.id, cleanDate, timeStr, cleanStatus, 'manual', cleanNotes);
+
+  res.status(201).json({
+    success: true,
+    message: `Pengajuan ${cleanStatus} untuk tanggal ${cleanDate} berhasil dicatat.`,
+    record: {
+      id: result.lastInsertRowid,
+      student_id: student.id,
+      student_name: student.name,
+      nis: student.nis,
+      class_name: student.class_name,
+      photo_url: student.photo_url,
+      date: cleanDate,
+      time: timeStr,
+      status: cleanStatus,
+      method: 'manual',
+      notes: cleanNotes,
+    },
+  });
+});
+
 // ==========================================
 // 7. DATABASE BACKUP & RESTORE
 // ==========================================
@@ -1993,7 +2116,7 @@ apiRouter.post('/restore', async (req: Request, res: Response): Promise<void> =>
       `);
       const restoredSettingsMap: Record<string, string> = {
         late_cutoff_time: '07:15',
-        school_name: 'SMK Negeri 1 Prestasi',
+        school_name: '',
         academic_year: '2026/2027',
         weekly_holidays: '[]',
         holidays: '[]',

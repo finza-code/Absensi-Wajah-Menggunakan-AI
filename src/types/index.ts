@@ -89,7 +89,7 @@ export interface DashboardStats {
   sick_today?: number;
   attendance_percentage: number;
   late_cutoff_time: string;
-  school_name: string;
+  school_name?: string;
   today_holiday?: HolidayInfo;
 }
 
@@ -105,7 +105,7 @@ export interface AttendanceTrendDay {
 
 export interface SystemSettings {
   late_cutoff_time: string;
-  school_name: string;
+  school_name?: string;
   academic_year: string;
   weekly_holidays?: number[];
   holidays?: HolidayEntry[];

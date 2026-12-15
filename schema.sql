@@ -99,7 +99,7 @@ ON DUPLICATE KEY UPDATE `username`=`username`;
 INSERT INTO `settings` (`key_name`, `value`, `description`)
 VALUES 
   ('late_cutoff_time', '07:15', 'Batas jam masuk sekolah, setelah jam ini status adalah Terlambat'),
-  ('school_name', 'SMK Negeri 1 Prestasi', 'Nama sekolah'),
+  ('school_name', '', 'Nama sekolah'),
   ('academic_year', '2026/2027', 'Tahun ajaran aktif')
 ON DUPLICATE KEY UPDATE `key_name`=`key_name`;
 

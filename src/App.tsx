@@ -26,17 +26,33 @@ function getRouteFromPathname(pathname: string): WebRoute {
 
 export default function App() {
   const [route, setRoute] = useState<WebRoute>(() => {
-    const initialRoute = getRouteFromPathname(window.location.pathname);
-    if (
-      window.location.pathname === '/' ||
-      (!window.location.pathname.startsWith('/admin') && initialRoute === 'admin')
-    ) {
-      window.history.replaceState(null, '', '/admin');
+    const pathname = window.location.pathname;
+    if (pathname === '/siswa' || pathname.startsWith('/siswa/')) {
+      return 'siswa';
     }
-    return initialRoute;
+    if (pathname === '/admin' || pathname.startsWith('/admin/')) {
+      return 'admin';
+    }
+    if (pathname === '/login' || pathname.startsWith('/login/')) {
+      return 'login';
+    }
+
+    // Root path '/': route to active session if any, otherwise prompt login first
+    const hasAdmin = Boolean(localStorage.getItem('presensi_admin_user'));
+    if (hasAdmin) {
+      window.history.replaceState(null, '', '/admin');
+      return 'admin';
+    }
+    const hasStudent = Boolean(localStorage.getItem('presensi_student_session'));
+    if (hasStudent) {
+      window.history.replaceState(null, '', '/siswa');
+      return 'siswa';
+    }
+    window.history.replaceState(null, '', '/login');
+    return 'login';
   });
 
-  // Separate Admin Session
+  // Separate Admin Session (no auto-login; requires login first)
   const [currentUser, setCurrentUser] = useState<User | null>(() => {
     const saved = localStorage.getItem('presensi_admin_user');
     if (saved) {
@@ -46,13 +62,7 @@ export default function App() {
         return null;
       }
     }
-    // Default logged-in admin session preserved on /admin
-    return {
-      id: 1,
-      username: 'admin',
-      name: 'Administrator Sekolah',
-      role: 'admin',
-    };
+    return null;
   });
 
   // Separate Student Session
@@ -75,9 +85,20 @@ export default function App() {
   const [siswaSearchFilter, setSiswaSearchFilter] = useState<string>('');
   const [akunSiswaSearchFilter, setAkunSiswaSearchFilter] = useState<string>('');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    return localStorage.getItem('presensi_sidebar_collapsed') === 'true';
+  });
   const [isSettingsModalOpen, setIsSettingsModalOpen] = useState(false);
   const [dataRefreshKey, setDataRefreshKey] = useState(0);
   const [aiReady, setAiReady] = useState(false);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem('presensi_sidebar_collapsed', String(next));
+      return next;
+    });
+  }, []);
 
   const handleOpenAkunSiswa = useCallback((searchNis?: string) => {
     setAkunSiswaSearchFilter(searchNis ?? '');
@@ -91,7 +112,6 @@ export default function App() {
 
   const [settings, setSettings] = useState<SystemSettings>({
     late_cutoff_time: '07:15',
-    school_name: 'SMK Negeri 1 Prestasi',
     academic_year: '2026/2027',
     weekly_holidays: [],
     holidays: [],
@@ -148,7 +168,8 @@ export default function App() {
     setCurrentUser(null);
     localStorage.removeItem('presensi_admin_user');
     fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-  }, []);
+    navigateTo('/login');
+  }, [navigateTo]);
 
   // Student auth handlers
   const handleStudentLoginSuccess = useCallback(
@@ -175,7 +196,8 @@ export default function App() {
   const handleStudentLogout = useCallback(() => {
     setStudentSession(null);
     localStorage.removeItem('presensi_student_session');
-  }, []);
+    navigateTo('/login');
+  }, [navigateTo]);
 
   // =========================================================================
   // UNIFIED LOGIN PAGE (/login, or unauthenticated /admin or /siswa)
@@ -222,17 +244,24 @@ export default function App() {
           if (tab === 'akun-siswa') setAkunSiswaSearchFilter('');
           setActiveTab(tab);
         }}
-        onLogout={handleAdminLogout}
-        schoolName={settings.school_name}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
+        isCollapsed={isSidebarCollapsed}
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-72 flex flex-col min-w-0 min-h-screen">
+      <div
+        className={`flex-1 flex flex-col min-w-0 min-h-screen transition-[padding] duration-300 ease-in-out ${
+          isSidebarCollapsed ? 'lg:pl-20' : 'lg:pl-72'
+        }`}
+      >
         {/* Top Navbar */}
         <Navbar
           onOpenSidebar={() => setIsSidebarOpen(true)}
+          isSidebarCollapsed={isSidebarCollapsed}
+          onToggleSidebarCollapse={toggleSidebarCollapsed}
+          user={currentUser}
+          onLogout={handleAdminLogout}
           settings={settings}
           onOpenSettings={() => setIsSettingsModalOpen(true)}
           aiReady={aiReady || isFaceApiReady()}

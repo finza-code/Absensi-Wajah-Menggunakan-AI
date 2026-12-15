@@ -2003,6 +2003,146 @@ export async function supabaseGetStudentPortal(studentId: number): Promise<Store
   };
 }
 
+export async function supabaseSubmitStudentLeave(
+  studentId: number,
+  body: Record<string, unknown>
+): Promise<StoreResult> {
+  const cleanStatus = body.status === 'Sakit' ? 'Sakit' : body.status === 'Izin' ? 'Izin' : null;
+  if (!cleanStatus) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Jenis pengajuan harus berupa "Izin" atau "Sakit".' },
+    };
+  }
+
+  const cleanDate =
+    typeof body.date === 'string' && body.date.trim()
+      ? body.date.trim()
+      : getWIBDateString();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Format tanggal tidak valid (YYYY-MM-DD).' },
+    };
+  }
+
+  const cleanNotes = String(body.notes ?? '').trim();
+  if (cleanNotes.length < 3) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: 'Alasan / keterangan izin atau sakit wajib diisi (minimal 3 karakter).',
+      },
+    };
+  }
+
+  const [{ data: account }, { data: studentRow }, { data: settingRows }] = await Promise.all([
+    supabase
+      .from('student_accounts')
+      .select('is_active')
+      .eq('student_id', studentId)
+      .maybeSingle(),
+    supabase
+      .from('students')
+      .select('id, nis, name, class_name, photo_url')
+      .eq('id', studentId)
+      .maybeSingle(),
+    supabase.from('settings').select('key_name, value'),
+  ]);
+
+  if (!account || account.is_active !== 1 || !studentRow) {
+    return {
+      statusCode: 401,
+      body: { success: false, message: 'Akun siswa tidak aktif atau tidak ditemukan.' },
+    };
+  }
+
+  const parsedSettings = parseSettingsFromRows(
+    (settingRows || []) as Array<{ key_name: string; value: string }>
+  );
+  const holidayInfo = checkDateHoliday(cleanDate, parsedSettings);
+  if (holidayInfo.isHoliday && holidayInfo.blockAttendance) {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        isHoliday: true,
+        holidayName: holidayInfo.name,
+        message: `Pengajuan ${cleanStatus} pada ${cleanDate} ditutup karena hari libur (${holidayInfo.name}).`,
+      },
+    };
+  }
+
+  const { data: existing } = await supabase
+    .from('attendances')
+    .select('id, time, status, method')
+    .eq('student_id', studentRow.id)
+    .eq('date', cleanDate)
+    .maybeSingle();
+
+  if (existing) {
+    return {
+      statusCode: 409,
+      body: {
+        success: false,
+        isDuplicate: true,
+        existing,
+        message: `Anda sudah memiliki catatan "${existing.status}" pada tanggal ${cleanDate} (pukul ${existing.time} WIB).`,
+      },
+    };
+  }
+
+  const timeStr = getWIBTimeString();
+  const { data: inserted, error: insertErr } = await supabase
+    .from('attendances')
+    .insert({
+      student_id: studentRow.id,
+      date: cleanDate,
+      time: timeStr,
+      status: cleanStatus,
+      method: 'manual',
+      notes: cleanNotes,
+    })
+    .select('id')
+    .single();
+
+  if (insertErr) {
+    if (insertErr.code === '23505') {
+      return {
+        statusCode: 409,
+        body: {
+          success: false,
+          isDuplicate: true,
+          message: `Anda sudah memiliki catatan kehadiran pada tanggal ${cleanDate}.`,
+        },
+      };
+    }
+    return { statusCode: 400, body: { success: false, message: insertErr.message } };
+  }
+
+  return {
+    statusCode: 201,
+    body: {
+      success: true,
+      message: `Pengajuan ${cleanStatus} untuk tanggal ${cleanDate} berhasil dicatat.`,
+      record: {
+        id: inserted.id,
+        student_id: studentRow.id,
+        student_name: studentRow.name,
+        nis: studentRow.nis,
+        class_name: studentRow.class_name,
+        photo_url: studentRow.photo_url,
+        date: cleanDate,
+        time: timeStr,
+        status: cleanStatus,
+        method: 'manual',
+        notes: cleanNotes,
+      },
+    },
+  };
+}
+
 // ==========================================
 // 7. BACKUP, RESTORE & SQLITE -> SUPABASE SYNC
 // ==========================================
@@ -2156,7 +2296,7 @@ export async function supabaseRestoreBackup(rawPayload: unknown): Promise<StoreR
 
     const restoredSettingsMap: Record<string, string> = {
       late_cutoff_time: '07:15',
-      school_name: 'SMK Negeri 1 Prestasi',
+      school_name: '',
       academic_year: '2026/2027',
       weekly_holidays: '[]',
       holidays: '[]',

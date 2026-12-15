@@ -130,7 +130,6 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
     }
     const dateDesc = filterMode === 'single' ? singleDate : `${startDate} s/d ${endDate}`;
     exportToExcel(records, {
-      schoolName: settings.school_name,
       academicYear: settings.academic_year,
       filterDate: dateDesc,
       filterClass: selectedClass,
@@ -150,7 +149,6 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
     }
     const dateDesc = filterMode === 'single' ? singleDate : `${startDate} s/d ${endDate}`;
     exportToPDF(records, {
-      schoolName: settings.school_name,
       academicYear: settings.academic_year,
       filterDate: dateDesc,
       filterClass: selectedClass,

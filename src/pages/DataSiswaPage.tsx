@@ -717,7 +717,6 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
       return;
     }
     exportStudentsToExcel(students, {
-      schoolName: settings?.school_name || 'SMK Negeri 1 Prestasi',
       academicYear: settings?.academic_year || '2026/2027',
       filterClass: selectedClass,
     });
@@ -1069,7 +1068,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
           <div className="bg-white w-full max-w-xl rounded-2xl shadow-2xl border border-slate-100 overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="px-6 py-4 bg-gradient-to-r from-emerald-800 to-teal-800 text-white flex items-center justify-between shrink-0">
+            <div className="px-6 py-4 bg-emerald-900 text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2">
                 <UserPlus className="w-5 h-5 text-emerald-300" />
                 <h3 className="font-bold text-base">Tambah Siswa Baru</h3>
@@ -1245,7 +1244,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                     <div className="space-y-1.5">
                       <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
                         <div
-                          className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-200 rounded-full"
+                          className="h-full bg-emerald-500 transition-all duration-200 rounded-full"
                           style={{ width: `${blinkProgress}%` }}
                         />
                       </div>
@@ -1413,7 +1412,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
       {isEditModalOpen && selectedStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
           <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-100 overflow-hidden">
-            <div className="px-6 py-4 bg-gradient-to-r from-emerald-800 to-teal-800 text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-emerald-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Edit className="w-5 h-5 text-emerald-300" />
                 <h3 className="font-bold text-base">Edit Data Siswa</h3>
@@ -1521,7 +1520,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex items-center gap-2 px-5 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/25 hover:from-emerald-700 transition-all"
+                  className="flex items-center gap-2 px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
                 >
                   <Save className="w-4 h-4" />
                   <span>Perbarui Data</span>
@@ -1536,7 +1535,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
       {isFaceCaptureModalOpen && selectedStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
           <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-100 overflow-hidden">
-            <div className="px-6 py-4 bg-gradient-to-r from-emerald-800 to-teal-800 text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-emerald-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <ScanFace className="w-5 h-5 text-emerald-300" />
                 <h3 className="font-bold text-base">
@@ -1623,7 +1622,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                   </div>
                   <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
                     <div
-                      className="h-full bg-gradient-to-r from-emerald-500 to-teal-400 transition-all duration-200 rounded-full"
+                      className="h-full bg-emerald-500 transition-all duration-200 rounded-full"
                       style={{ width: `${blinkProgress}%` }}
                     />
                   </div>
@@ -1636,7 +1635,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                     <button
                       onClick={startFaceCamera}
                       disabled={isStartingCamera}
-                      className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/20 hover:from-emerald-700 transition-all disabled:opacity-50"
+                      className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
                     >
                       <Camera className="w-4 h-4" />
                       <span>{isStartingCamera ? 'Membuka Kamera...' : 'Nyalakan Kamera'}</span>
@@ -1685,7 +1684,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
       {isDetailModalOpen && selectedStudent && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
           <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-slate-100 overflow-hidden">
-            <div className="px-6 py-4 bg-gradient-to-r from-emerald-800 to-teal-800 text-white flex items-center justify-between">
+            <div className="px-6 py-4 bg-emerald-900 text-white flex items-center justify-between">
               <h3 className="font-bold text-base">Profil & Riwayat Presensi Siswa</h3>
               <button
                 onClick={() => setIsDetailModalOpen(false)}

@@ -582,7 +582,7 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
             <button
               onClick={startCamera}
               disabled={modelLoading || isAttendanceLocked}
-              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-xs font-bold shadow-md shadow-emerald-600/25 transition-all disabled:opacity-50"
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
             >
               {isAttendanceLocked ? <Lock className="w-4 h-4" /> : <Camera className="w-4 h-4" />}
               <span>
@@ -670,7 +670,7 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
                 <button
                   onClick={startCamera}
                   disabled={modelLoading || isAttendanceLocked}
-                  className="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-400 text-emerald-950 font-bold rounded-xl text-xs shadow-lg shadow-emerald-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
+                  className="px-5 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-emerald-950 font-bold rounded-xl text-xs transition-colors disabled:opacity-50 cursor-pointer"
                 >
                   {isAttendanceLocked
                     ? 'Absensi Dikunci (Hari Libur)'

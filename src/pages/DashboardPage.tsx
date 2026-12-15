@@ -71,7 +71,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   return (
     <div className="space-y-6">
       {/* Top Banner & Quick Action */}
-      <div className="p-6 rounded-2xl bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900 text-white shadow-xl shadow-emerald-950/10 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="p-6 rounded-2xl bg-emerald-900 text-white border border-emerald-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
             Panel Administrator
@@ -95,7 +95,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
           <button
             onClick={onGoToAbsensi}
-            className="flex items-center gap-2.5 px-5 py-3 rounded-xl bg-gradient-to-r from-emerald-400 to-teal-300 text-emerald-950 font-bold text-sm shadow-lg shadow-emerald-400/25 hover:from-emerald-300 hover:to-teal-200 transition-all hover:scale-[1.02] active:scale-[0.98]"
+            className="flex items-center gap-2.5 px-5 py-3 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-emerald-950 font-bold text-sm transition-colors cursor-pointer"
           >
             <ScanFace className="w-5 h-5" />
             <span>Buka Pemindai Wajah</span>

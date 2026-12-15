@@ -24,6 +24,9 @@ import {
   HeartPulse,
   CalendarOff,
   Lock,
+  ClipboardPenLine,
+  CalendarCheck,
+  Send,
 } from 'lucide-react';
 import {
   initFaceApi,
@@ -129,6 +132,17 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<StudentNavTab>('dashboard');
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    return localStorage.getItem('presensi_sidebar_collapsed') === 'true';
+  });
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setIsSidebarCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem('presensi_sidebar_collapsed', String(next));
+      return next;
+    });
+  }, []);
 
   // =========================================================================
   // AUTHENTICATED STUDENT DATA & FACE DESCRIPTORS
@@ -547,16 +561,70 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
   }, [cameraActive, activeTab, autoSubmitAttendance, triggerFaceMismatchAlert, resetLivenessState]);
 
   // =========================================================================
-  // VIEW 3: FILTERS & CHANGE PASSWORD STATE
+  // VIEW 3 & 4: REKAP & IZIN + PROFIL / PASSWORD STATE
   // =========================================================================
   const [statusFilter, setStatusFilter] = useState<'Semua' | 'Hadir' | 'Terlambat' | 'Izin' | 'Sakit'>('Semua');
   const [monthFilter, setMonthFilter] = useState<string>('');
   const [searchNotes, setSearchNotes] = useState<string>('');
 
+  const [leaveStatus, setLeaveStatus] = useState<'Izin' | 'Sakit'>('Izin');
+  const [leaveDate, setLeaveDate] = useState<string>(() => getWIBDateString());
+  const [leaveNotes, setLeaveNotes] = useState<string>('');
+  const [submittingLeave, setSubmittingLeave] = useState<boolean>(false);
+
   const [currentPin, setCurrentPin] = useState('');
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [savingPin, setSavingPin] = useState(false);
+
+  const handleSubmitLeave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveDate || !/^\d{4}-\d{2}-\d{2}$/.test(leaveDate)) {
+      showError('Tanggal Tidak Valid', 'Pilih tanggal pengajuan izin atau sakit.');
+      return;
+    }
+    if (leaveNotes.trim().length < 3) {
+      showError('Keterangan Wajib Diisi', 'Tuliskan alasan izin atau sakit minimal 3 karakter.');
+      return;
+    }
+
+    setSubmittingLeave(true);
+    try {
+      const res = await fetch('/api/student-portal/leave', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${studentSession.token}`,
+        },
+        body: JSON.stringify({
+          status: leaveStatus,
+          date: leaveDate,
+          notes: leaveNotes.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (res.status === 409 || data.isDuplicate) {
+        await showDuplicateAlert(
+          activeStudentRef.current.name,
+          data.existing?.time || leaveDate,
+          data.existing?.status || 'Tercatat'
+        );
+        return;
+      }
+      if (!res.ok || !data.success) {
+        showError('Gagal Mengajukan', data.message || 'Tidak dapat menyimpan pengajuan izin.');
+        return;
+      }
+
+      setLeaveNotes('');
+      await fetchAuthenticatedPortal(true);
+      await showSuccess('Pengajuan Berhasil', data.message);
+    } catch {
+      showError('Kesalahan Server', 'Tidak dapat terhubung ke server.');
+    } finally {
+      setSubmittingLeave(false);
+    }
+  };
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -629,22 +697,29 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
-      {/* Admin-Style Left Sidebar (Strictly 3 Menus: Dashboard, Absensi, Profil) */}
+      {/* Left Sidebar (Collapsible on Desktop) */}
       <StudentSidebar
         activeTab={activeTab}
         onTabChange={(tab) => setActiveTab(tab)}
-        onLogout={handleStudentLogout}
-        schoolName={settings.school_name}
-        student={activeStudent}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
+        isCollapsed={isSidebarCollapsed}
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-72 flex flex-col min-w-0 min-h-screen">
-        {/* Top Navbar (No Admin settings controls) */}
+      <div
+        className={`flex-1 flex flex-col min-w-0 min-h-screen transition-[padding] duration-300 ease-in-out ${
+          isSidebarCollapsed ? 'lg:pl-20' : 'lg:pl-72'
+        }`}
+      >
+        {/* Top Navbar with Top-Right Student Profile */}
         <StudentNavbar
           onOpenSidebar={() => setIsSidebarOpen(true)}
+          isSidebarCollapsed={isSidebarCollapsed}
+          onToggleSidebarCollapse={toggleSidebarCollapsed}
+          student={activeStudent}
+          onNavigateTab={(tab) => setActiveTab(tab)}
+          onLogout={handleStudentLogout}
           settings={settings}
           aiReady={!modelLoading}
         />
@@ -852,14 +927,14 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   </div>
                 </div>
 
-                <div className="shrink-0">
+                <div className="shrink-0 flex flex-wrap items-center gap-2">
                   {todayAttendance ? (
                     <button
                       type="button"
-                      onClick={() => setActiveTab('profil')}
+                      onClick={() => setActiveTab('rekap')}
                       className="px-4 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
                     >
-                      <span>Lihat Detail Profil</span>
+                      <span>Lihat Rekap &amp; Izin</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   ) : isAttendanceLocked ? (
@@ -868,14 +943,24 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                       <span>Absensi Ditutup</span>
                     </span>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('absensi')}
-                      className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
-                    >
-                      <ScanFace className="w-4 h-4" />
-                      <span>Mulai Absensi Wajah</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('rekap')}
+                        className="px-4 py-2.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <ClipboardPenLine className="w-4 h-4" />
+                        <span>Ajukan Izin / Sakit</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('absensi')}
+                        className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <ScanFace className="w-4 h-4" />
+                        <span>Mulai Absensi Wajah</span>
+                      </button>
+                    </>
                   )}
                 </div>
               </section>
@@ -934,10 +1019,10 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('profil')}
+                    onClick={() => setActiveTab('rekap')}
                     className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 inline-flex items-center gap-1 cursor-pointer shrink-0"
                   >
-                    <span>Lihat Semua di Profil</span>
+                    <span>Lihat Rekap &amp; Izin</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -1392,10 +1477,10 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         </h3>
                         <button
                           type="button"
-                          onClick={() => setActiveTab('profil')}
+                          onClick={() => setActiveTab('rekap')}
                           className="text-xs font-semibold text-emerald-700 hover:text-emerald-900 cursor-pointer"
                         >
-                          Lihat Semua
+                          Lihat Rekap &amp; Izin
                         </button>
                       </div>
 
@@ -1463,7 +1548,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                     <p className="font-semibold text-slate-700">Panduan Singkat Anti-Video Palsu</p>
                     <p>1. Kamera hanya mencatat presensi untuk akun yang sedang login ({activeStudent.nis}).</p>
                     <p>2. Selesaikan 2 tantangan gerakan acak (tengok kiri/kanan, kedip 1x, atau kedip 2x) dalam 7 detik per langkah lalu hadap lurus.</p>
-                    <p>3. Buka menu <b>Profil</b> di sidebar untuk riwayat lengkap atau ubah password.</p>
+                    <p>3. Buka menu <b>Rekap &amp; Izin</b> di sidebar untuk riwayat lengkap atau mengajukan izin/sakit.</p>
                   </div>
                 </div>
               </div>
@@ -1471,16 +1556,399 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
           )}
 
           {/* ================================================================ */}
-          {/* VIEW 3: PROFIL, RIWAYAT LENGKAP & UBAH PASSWORD                  */}
+          {/* VIEW 3: REKAP ABSENSI & PENGAJUAN IZIN / SAKIT                   */}
+          {/* ================================================================ */}
+          {activeTab === 'rekap' && (() => {
+            const leaveHoliday = getHolidayInfoForDate(leaveDate, settings);
+            const isLeaveDateLocked = leaveHoliday.isHoliday && leaveHoliday.blockAttendance;
+            const leavePresets =
+              leaveStatus === 'Sakit'
+                ? ['Demam / Kurang Sehat', 'Surat Keterangan Dokter', 'Rawat Jalan / Istirahat']
+                : ['Izin Keperluan Keluarga', 'Dispensasi Lomba / Sekolah', 'Urusan Pribadi'];
+
+            return (
+              <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+                  <div>
+                    <h1 className="text-2xl font-bold tracking-tight text-slate-900 flex items-center gap-2">
+                      <CalendarCheck className="w-6 h-6 text-emerald-700" />
+                      <span>Rekap Absensi &amp; Pengajuan Izin</span>
+                    </h1>
+                    <p className="text-xs sm:text-sm text-slate-500 mt-1">
+                      Lihat riwayat lengkap kehadiran, filter status izin/sakit, atau ajukan keterangan izin maupun sakit secara mandiri.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => fetchAuthenticatedPortal()}
+                    className="px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors self-start sm:self-auto cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${portalLoading ? 'animate-spin' : ''}`} />
+                    <span>Muat Ulang</span>
+                  </button>
+                </div>
+
+                {/* 4 Summary Cards */}
+                <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Hadir</p>
+                      <p className="text-xl font-extrabold text-emerald-700 font-mono tabular-nums">
+                        {portalData?.summary.total_hadir ?? 0}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                      <ClockAlert className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Terlambat</p>
+                      <p className="text-xl font-extrabold text-amber-700 font-mono tabular-nums">
+                        {portalData?.summary.total_terlambat ?? 0}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+                      <AlertTriangle className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Izin</p>
+                      <p className="text-xl font-extrabold text-blue-700 font-mono tabular-nums">
+                        {portalData?.summary.total_izin ?? 0}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200 flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-violet-100 text-violet-700 flex items-center justify-center shrink-0">
+                      <HeartPulse className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Sakit</p>
+                      <p className="text-xl font-extrabold text-violet-700 font-mono tabular-nums">
+                        {portalData?.summary.total_sakit ?? 0}
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                {/* Leave / Sick Submission Card */}
+                <section className="bg-white border border-slate-200 rounded-2xl p-6">
+                  <div className="flex items-start gap-3 mb-4">
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 border border-blue-200 text-blue-700 flex items-center justify-center shrink-0">
+                      <ClipboardPenLine className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        Ajukan Izin atau Sakit
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Jika Anda tidak dapat mengikuti pembelajaran karena izin atau sakit, kirim pengajuan di bawah ini agar langsung tercatat di rekap kehadiran.
+                      </p>
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleSubmitLeave} className="space-y-4">
+                    <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-start">
+                      {/* Jenis Izin / Sakit */}
+                      <div className="md:col-span-3">
+                        <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                          Jenis Pengajuan *
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setLeaveStatus('Izin')}
+                            className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                              leaveStatus === 'Izin'
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            Izin
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setLeaveStatus('Sakit')}
+                            className={`py-2.5 px-3 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                              leaveStatus === 'Sakit'
+                                ? 'bg-violet-600 text-white border-violet-600'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                            }`}
+                          >
+                            Sakit
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Tanggal */}
+                      <div className="md:col-span-3">
+                        <label
+                          htmlFor="student-leave-date"
+                          className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5"
+                        >
+                          Tanggal *
+                        </label>
+                        <input
+                          id="student-leave-date"
+                          type="date"
+                          value={leaveDate}
+                          onChange={(e) => setLeaveDate(e.target.value)}
+                          required
+                          className="w-full px-3.5 py-2 text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white"
+                        />
+                      </div>
+
+                      {/* Alasan + Submit */}
+                      <div className="md:col-span-6">
+                        <label
+                          htmlFor="student-leave-notes"
+                          className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5"
+                        >
+                          Alasan / Keterangan ({leaveStatus}) *
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            id="student-leave-notes"
+                            type="text"
+                            value={leaveNotes}
+                            onChange={(e) => setLeaveNotes(e.target.value)}
+                            placeholder={
+                              leaveStatus === 'Sakit'
+                                ? 'Contoh: Demam, butuh istirahat di rumah'
+                                : 'Contoh: Izin acara keluarga / dispensasi lomba'
+                            }
+                            required
+                            className="flex-1 px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white"
+                          />
+                          <button
+                            type="submit"
+                            disabled={submittingLeave || isLeaveDateLocked}
+                            className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>
+                              {submittingLeave
+                                ? 'Mengirim...'
+                                : `Kirim ${leaveStatus}`}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-slate-500 mr-1">Pilihan cepat:</span>
+                      {leavePresets.map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setLeaveNotes(preset)}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium transition-colors cursor-pointer"
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+
+                    {leaveHoliday.isHoliday && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-start gap-2.5">
+                        <CalendarOff className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <span>
+                          Tanggal <b>{formatIndonesianShortDate(leaveDate)}</b> adalah hari libur (<b>{leaveHoliday.name}</b>).{' '}
+                          {isLeaveDateLocked
+                            ? 'Pengajuan izin atau sakit tidak diperlukan karena hari tersebut adalah hari libur sekolah.'
+                            : 'Hari tersebut ditandai sebagai hari libur sekolah.'}
+                        </span>
+                      </div>
+                    )}
+                  </form>
+                </section>
+
+                {/* Personal Attendance & Leave History Table */}
+                <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+                  <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div>
+                      <h2 className="text-base font-bold text-slate-900">
+                        Riwayat Kehadiran &amp; Izin Pribadi
+                      </h2>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Menampilkan {filteredAttendances.length} dari {portalData?.attendances.length ?? 0} catatan presensi.
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="inline-flex p-1 rounded-lg bg-slate-100 border border-slate-200 overflow-x-auto">
+                        {(['Semua', 'Hadir', 'Terlambat', 'Izin', 'Sakit'] as const).map((statusOption) => (
+                          <button
+                            key={statusOption}
+                            type="button"
+                            onClick={() => setStatusFilter(statusOption)}
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              statusFilter === statusOption
+                                ? 'bg-white text-slate-900 shadow-xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {statusOption}
+                          </button>
+                        ))}
+                      </div>
+
+                      <input
+                        type="month"
+                        value={monthFilter}
+                        onChange={(e) => setMonthFilter(e.target.value)}
+                        aria-label="Filter bulan"
+                        className="px-3 py-1.5 text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                      />
+
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={searchNotes}
+                          onChange={(e) => setSearchNotes(e.target.value)}
+                          placeholder="Cari tanggal / catatan..."
+                          className="pl-8 pr-3 py-1.5 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 w-44"
+                        />
+                      </div>
+
+                      {(statusFilter !== 'Semua' || monthFilter || searchNotes) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStatusFilter('Semua');
+                            setMonthFilter('');
+                            setSearchNotes('');
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Reset</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                        <tr>
+                          <th className="py-3 px-4 w-12 text-center">No</th>
+                          <th className="py-3 px-4">Tanggal</th>
+                          <th className="py-3 px-4">Jam Tercatat</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4">Metode</th>
+                          <th className="py-3 px-4">Keterangan</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {portalLoading && !portalData ? (
+                          <tr>
+                            <td colSpan={6} className="py-10 text-center text-slate-400">
+                              Memuat riwayat kehadiran...
+                            </td>
+                          </tr>
+                        ) : filteredAttendances.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-10 text-center text-slate-500">
+                              Belum ada catatan presensi atau izin yang sesuai dengan filter saat ini.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredAttendances.map((rec, idx) => {
+                            const isLate = rec.status === 'Terlambat';
+                            const isIzin = rec.status === 'Izin';
+                            const isSakit = rec.status === 'Sakit';
+                            return (
+                              <tr key={rec.id} className="hover:bg-slate-50 transition-colors">
+                                <td className="py-2.5 px-4 text-center font-mono tabular-nums text-slate-400">
+                                  {idx + 1}
+                                </td>
+                                <td className="py-2.5 px-4 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
+                                  {rec.date}
+                                </td>
+                                <td className="py-2.5 px-4 font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
+                                  {rec.time} WIB
+                                </td>
+                                <td className="py-2.5 px-4 whitespace-nowrap">
+                                  <span
+                                    className={`inline-flex items-center gap-1.5 font-semibold ${
+                                      isLate
+                                        ? 'text-amber-700'
+                                        : isIzin
+                                        ? 'text-blue-700'
+                                        : isSakit
+                                        ? 'text-violet-700'
+                                        : 'text-emerald-700'
+                                    }`}
+                                  >
+                                    {isLate ? (
+                                      <ClockAlert className="w-3.5 h-3.5" />
+                                    ) : isIzin ? (
+                                      <AlertTriangle className="w-3.5 h-3.5" />
+                                    ) : isSakit ? (
+                                      <HeartPulse className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{rec.status}</span>
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
+                                  {rec.method === 'face' ? 'AI Wajah' : 'Manual'}
+                                </td>
+                                <td className="py-2.5 px-4 text-slate-500 max-w-xs truncate">
+                                  {rec.notes || '-'}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Ketepatan waktu hadir:{' '}
+                      <b className="text-slate-800 font-mono tabular-nums">
+                        {portalData?.summary.on_time_rate ?? 0}%
+                      </b>
+                    </span>
+                    <span>
+                      Total Izin &amp; Sakit:{' '}
+                      <b className="text-slate-800 font-mono tabular-nums">
+                        {(portalData?.summary.total_izin ?? 0) + (portalData?.summary.total_sakit ?? 0)}
+                      </b>{' '}
+                      hari
+                    </span>
+                  </div>
+                </section>
+              </div>
+            );
+          })()}
+
+          {/* ================================================================ */}
+          {/* VIEW 4: PROFIL & KEAMANAN AKUN                                   */}
           {/* ================================================================ */}
           {activeTab === 'profil' && (
             <div className="space-y-6">
               <div className="pb-4 border-b border-slate-200">
                 <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-                  Profil &amp; Riwayat Kehadiran
+                  Profil &amp; Keamanan Akun
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                  Informasi identitas akun siswa, seluruh riwayat kehadiran pribadi, dan pengaturan password.
+                  Informasi identitas akun siswa dan pengaturan password pribadi.
                 </p>
               </div>
 
@@ -1583,158 +2051,21 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
 
                   <button
                     type="button"
+                    onClick={() => setActiveTab('rekap')}
+                    className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <CalendarCheck className="w-4 h-4 text-emerald-700" />
+                    <span>Rekap &amp; Izin</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => fetchAuthenticatedPortal()}
                     className="p-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 transition-colors cursor-pointer"
                     title="Muat ulang data siswa"
                   >
                     <RefreshCw className={`w-4 h-4 ${portalLoading ? 'animate-spin' : ''}`} />
                   </button>
-                </div>
-              </section>
-
-              {/* Personal Attendance History Table */}
-              <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-                <div className="p-5 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                  <div>
-                    <h3 className="text-base font-bold text-slate-900">
-                      Riwayat Kehadiran Pribadi
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Menampilkan {filteredAttendances.length} dari {portalData?.attendances.length ?? 0} catatan kehadiran.
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="inline-flex p-1 rounded-lg bg-slate-100 border border-slate-200">
-                      {(['Semua', 'Hadir', 'Terlambat', 'Izin', 'Sakit'] as const).map((statusOption) => (
-                        <button
-                          key={statusOption}
-                          type="button"
-                          onClick={() => setStatusFilter(statusOption)}
-                          className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                            statusFilter === statusOption
-                              ? 'bg-white text-slate-900 shadow-xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {statusOption}
-                        </button>
-                      ))}
-                    </div>
-
-                    <input
-                      type="month"
-                      value={monthFilter}
-                      onChange={(e) => setMonthFilter(e.target.value)}
-                      aria-label="Filter bulan"
-                      className="px-3 py-1.5 text-xs font-mono text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={searchNotes}
-                        onChange={(e) => setSearchNotes(e.target.value)}
-                        placeholder="Cari tanggal / catatan..."
-                        className="pl-8 pr-3 py-1.5 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-600 w-44"
-                      />
-                    </div>
-
-                    {(statusFilter !== 'Semua' || monthFilter || searchNotes) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setStatusFilter('Semua');
-                          setMonthFilter('');
-                          setSearchNotes('');
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reset</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
-                      <tr>
-                        <th className="py-3 px-4 w-12 text-center">No</th>
-                        <th className="py-3 px-4">Tanggal</th>
-                        <th className="py-3 px-4">Jam Masuk</th>
-                        <th className="py-3 px-4">Status</th>
-                        <th className="py-3 px-4">Metode</th>
-                        <th className="py-3 px-4">Keterangan</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {portalLoading && !portalData ? (
-                        <tr>
-                          <td colSpan={6} className="py-10 text-center text-slate-400">
-                            Memuat riwayat kehadiran...
-                          </td>
-                        </tr>
-                      ) : filteredAttendances.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-10 text-center text-slate-500">
-                            Belum ada catatan presensi yang sesuai dengan filter saat ini.
-                          </td>
-                        </tr>
-                      ) : (
-                        filteredAttendances.map((rec, idx) => {
-                          const isLate = rec.status === 'Terlambat';
-                          const isIzin = rec.status === 'Izin';
-                          const isSakit = rec.status === 'Sakit';
-                          return (
-                            <tr key={rec.id} className="hover:bg-slate-50 transition-colors">
-                              <td className="py-2.5 px-4 text-center font-mono tabular-nums text-slate-400">
-                                {idx + 1}
-                              </td>
-                              <td className="py-2.5 px-4 font-mono tabular-nums font-medium text-slate-800 whitespace-nowrap">
-                                {rec.date}
-                              </td>
-                              <td className="py-2.5 px-4 font-mono tabular-nums font-bold text-slate-900 whitespace-nowrap">
-                                {rec.time} WIB
-                              </td>
-                              <td className="py-2.5 px-4 whitespace-nowrap">
-                                <span
-                                  className={`inline-flex items-center gap-1.5 font-semibold ${
-                                    isLate
-                                      ? 'text-amber-700'
-                                      : isIzin
-                                      ? 'text-blue-700'
-                                      : isSakit
-                                      ? 'text-violet-700'
-                                      : 'text-emerald-700'
-                                  }`}
-                                >
-                                  {isLate ? (
-                                    <ClockAlert className="w-3.5 h-3.5" />
-                                  ) : isIzin ? (
-                                    <AlertTriangle className="w-3.5 h-3.5" />
-                                  ) : isSakit ? (
-                                    <HeartPulse className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                  )}
-                                  <span>{rec.status}</span>
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
-                                {rec.method === 'face' ? 'AI Wajah' : 'Manual'}
-                              </td>
-                              <td className="py-2.5 px-4 text-slate-500 max-w-xs truncate">
-                                {rec.notes || '-'}
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
                 </div>
               </section>
 

@@ -103,21 +103,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
   return (
     <div className="min-h-screen w-full bg-slate-50 flex items-center justify-center p-4 relative overflow-hidden">
-      {/* Subtle emerald ambient shapes */}
-      <div className="absolute top-0 right-0 -mt-20 -mr-20 w-96 h-96 rounded-full bg-gradient-to-br from-emerald-200/40 to-teal-100/40 blur-3xl pointer-events-none" />
-      <div className="absolute bottom-0 left-0 -mb-20 -ml-20 w-96 h-96 rounded-full bg-gradient-to-tr from-emerald-300/30 to-green-100/40 blur-3xl pointer-events-none" />
-
       <div className="w-full max-w-md bg-white rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-200 overflow-hidden relative z-10">
         {/* Brand Header */}
-        <div className="bg-gradient-to-r from-emerald-900 via-emerald-800 to-teal-900 p-8 text-center text-white">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-tr from-emerald-400 to-teal-300 flex items-center justify-center shadow-lg shadow-emerald-500/30">
+        <div className="bg-emerald-900 p-8 text-center text-white">
+          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-emerald-400 flex items-center justify-center">
             <School className="w-8 h-8 text-emerald-950" />
           </div>
           <h1 className="text-xl font-bold tracking-tight text-white">
             Presensi Pintar
           </h1>
           <p className="text-xs text-emerald-200/85 mt-1">
-            {settings.school_name || 'Sistem Absensi Siswa AI Face Recognition'}
+            Sistem Absensi Siswa AI Face Recognition
           </p>
         </div>
 
@@ -243,7 +239,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3.5 px-4 bg-gradient-to-r from-emerald-600 via-emerald-700 to-teal-700 text-white rounded-xl text-sm font-bold shadow-lg shadow-emerald-700/25 hover:from-emerald-700 hover:to-teal-800 transition-all flex items-center justify-center gap-2 group disabled:opacity-50 cursor-pointer"
+            className="w-full py-3.5 px-4 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2 group disabled:opacity-50 cursor-pointer"
           >
             <span>
               {loading
@@ -257,7 +253,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         </form>
 
         <div className="py-4 px-8 bg-slate-50 border-t border-slate-100 text-center text-xs text-slate-400">
-          Hak Cipta © 2026 {settings.school_name || 'SMK Negeri 1 Prestasi'} · Portal Presensi
+          Hak Cipta © 2026 Presensi Pintar · Portal Presensi
         </div>
       </div>
     </div>

@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import {
   X,
   Clock,
-  School,
   Calendar,
   Save,
   Database,
@@ -171,7 +170,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onSave(data.settings || formData);
         showSuccess(
           'Pengaturan Disimpan',
-          'Batas jam keterlambatan dan identitas sekolah telah diperbarui.'
+          'Batas jam keterlambatan dan tahun ajaran telah diperbarui.'
         );
         onClose();
       } else {
@@ -561,21 +560,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <p className="text-[11px] text-slate-500 mt-1">
                   Siswa yang melakukan absensi setelah pukul ini akan otomatis berstatus <b>Terlambat</b>.
                 </p>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5 flex items-center gap-1.5">
-                  <School className="w-4 h-4 text-emerald-600" />
-                  Nama Sekolah
-                </label>
-                <input
-                  type="text"
-                  value={formData.school_name}
-                  onChange={(e) => setFormData({ ...formData, school_name: e.target.value })}
-                  required
-                  placeholder="Contoh: SMK Negeri 1 Prestasi"
-                  className="w-full px-4 py-2.5 text-slate-800 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:border-transparent"
-                />
               </div>
 
               <div>

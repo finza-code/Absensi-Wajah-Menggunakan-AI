@@ -101,7 +101,7 @@ export function parseSettingsFromRows(
 
   return {
     late_cutoff_time: map.late_cutoff_time || '07:15',
-    school_name: map.school_name || 'SMK Negeri 1 Prestasi',
+    school_name: map.school_name || '',
     academic_year: map.academic_year || '2026/2027',
     weekly_holidays: parseWeeklyHolidays(map.weekly_holidays),
     holidays: parseHolidayEntries(map.holidays),
