@@ -210,7 +210,6 @@ export default function App() {
     return (
       <LoginPage
         settings={settings}
-        initialRole={route === 'siswa' ? 'siswa' : 'admin'}
         onAdminLoginSuccess={handleAdminLoginSuccess}
         onStudentLoginSuccess={handleStudentLoginSuccess}
       />

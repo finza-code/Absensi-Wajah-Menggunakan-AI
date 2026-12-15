@@ -10,7 +10,7 @@ import {
   checkDateHoliday,
 } from './holidayUtils.js';
 
-const DEFAULT_STUDENT_PASSWORD = 'man9kepuhdoko';
+const DEFAULT_STUDENT_PASSWORD = 'absensipintar123';
 
 export interface StoreResult<T = Record<string, unknown>> {
   statusCode: number;
@@ -182,6 +182,60 @@ export async function supabaseAuthMe(): Promise<StoreResult> {
   return {
     statusCode: 200,
     body: { success: true, user: user || null },
+  };
+}
+
+export async function supabaseChangeAdminPassword(
+  username: string,
+  currentPassword: string,
+  newPassword: string
+): Promise<StoreResult> {
+  if (!currentPassword || !newPassword) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Password saat ini dan password baru wajib diisi.' },
+    };
+  }
+  const cleanNewPassword = newPassword.trim();
+  if (cleanNewPassword.length < 4) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Password baru minimal 4 karakter.' },
+    };
+  }
+
+  let query = supabase.from('users').select('id, username, password_hash');
+  if (username.trim()) {
+    query = query.ilike('username', username.trim());
+  } else {
+    query = query.limit(1);
+  }
+  const { data: user, error: fetchErr } = await query.maybeSingle();
+
+  if (fetchErr) {
+    return { statusCode: 500, body: { success: false, message: fetchErr.message } };
+  }
+  if (!user) {
+    return { statusCode: 404, body: { success: false, message: 'Akun admin tidak ditemukan.' } };
+  }
+
+  if (!bcrypt.compareSync(currentPassword, user.password_hash)) {
+    return { statusCode: 401, body: { success: false, message: 'Password saat ini tidak sesuai.' } };
+  }
+
+  const newHash = bcrypt.hashSync(cleanNewPassword, 10);
+  const { error: updateErr } = await supabase
+    .from('users')
+    .update({ password_hash: newHash })
+    .eq('id', user.id);
+
+  if (updateErr) {
+    return { statusCode: 500, body: { success: false, message: updateErr.message } };
+  }
+
+  return {
+    statusCode: 200,
+    body: { success: true, message: 'Password admin berhasil diperbarui.' },
   };
 }
 
@@ -650,6 +704,78 @@ export async function supabaseDeleteStudent(rawId: string): Promise<StoreResult>
     body: {
       success: true,
       message: 'Data siswa dan seluruh relasi riwayat berhasil dihapus.',
+    },
+  };
+}
+
+export async function supabaseDeleteStudentsBulk(params: {
+  mode?: string;
+  ids?: unknown[];
+  q?: string;
+  class_name?: string;
+}): Promise<StoreResult> {
+  if (params.mode === 'all') {
+    const { data: allRows, error: fetchErr } = await supabase.from('students').select('id');
+    if (fetchErr) {
+      return { statusCode: 500, body: { success: false, message: fetchErr.message } };
+    }
+    const totalCount = (allRows || []).length;
+    const { error: delErr } = await supabase.from('students').delete().neq('id', 0);
+    if (delErr) {
+      return { statusCode: 500, body: { success: false, message: delErr.message } };
+    }
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        deleted_count: totalCount,
+        message: `Seluruh data siswa (${totalCount} siswa) berhasil dihapus.`,
+      },
+    };
+  }
+
+  let targetIds: number[] = [];
+  if (params.mode === 'selected') {
+    targetIds = Array.isArray(params.ids)
+      ? Array.from(
+          new Set(params.ids.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))
+        )
+      : [];
+    if (targetIds.length === 0) {
+      return {
+        statusCode: 400,
+        body: { success: false, message: 'Pilih minimal 1 data siswa yang ingin dihapus.' },
+      };
+    }
+  } else {
+    const listRes = await supabaseListStudents({
+      q: params.q,
+      class_name: params.class_name,
+    });
+    const matched = (listRes.body.students as Array<{ id: number }>) || [];
+    targetIds = matched.map((s) => s.id);
+  }
+
+  let deletedCount = 0;
+  for (let i = 0; i < targetIds.length; i += 200) {
+    const chunk = targetIds.slice(i, i + 200);
+    const { data, error } = await supabase
+      .from('students')
+      .delete()
+      .in('id', chunk)
+      .select('id');
+    if (error) {
+      return { statusCode: 500, body: { success: false, message: error.message } };
+    }
+    deletedCount += (data || []).length;
+  }
+
+  return {
+    statusCode: 200,
+    body: {
+      success: true,
+      deleted_count: deletedCount,
+      message: `${deletedCount} data siswa beserta relasi terkait berhasil dihapus.`,
     },
   };
 }
@@ -1141,6 +1267,7 @@ export async function supabaseDeleteAttendanceById(rawId: string): Promise<Store
 
 export async function supabaseDeleteAttendanceBulk(params: {
   mode?: string;
+  ids?: unknown[];
   date?: string;
   startDate?: string;
   endDate?: string;
@@ -1170,8 +1297,24 @@ export async function supabaseDeleteAttendanceBulk(params: {
     };
   }
 
-  const matched = await queryFilteredAttendances(params);
-  const ids = matched.map((m) => m.id);
+  let ids: number[] = [];
+  if (params.mode === 'selected') {
+    ids = Array.isArray(params.ids)
+      ? Array.from(
+          new Set(params.ids.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))
+        )
+      : [];
+    if (ids.length === 0) {
+      return {
+        statusCode: 400,
+        body: { success: false, message: 'Pilih minimal 1 data absensi yang ingin dihapus.' },
+      };
+    }
+  } else {
+    const matched = await queryFilteredAttendances(params);
+    ids = matched.map((m) => m.id);
+  }
+
   let deletedCount = 0;
 
   for (let i = 0; i < ids.length; i += 200) {
@@ -1856,6 +1999,166 @@ export async function supabaseStudentLogin(
         face_samples_count: faceCount || 0,
         is_default_password: isDefaultPassword,
       },
+    },
+  };
+}
+
+export async function supabaseUnifiedLogin(
+  identifier: string,
+  password: string,
+  createStudentToken: (studentId: number, nis: string) => string
+): Promise<StoreResult> {
+  const cleanId = String(identifier || '').trim();
+  if (!cleanId || !password) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Username / NIS dan Password wajib diisi.' },
+    };
+  }
+
+  // 1. Check Admin user first (case-insensitive username)
+  const { data: adminUser, error: adminErr } = await supabase
+    .from('users')
+    .select('id, username, password_hash, name, role')
+    .ilike('username', cleanId)
+    .maybeSingle();
+
+  if (adminErr) {
+    return {
+      statusCode: 500,
+      body: { success: false, message: `Gagal memeriksa akun: ${adminErr.message}` },
+    };
+  }
+
+  if (adminUser && bcrypt.compareSync(password, adminUser.password_hash)) {
+    return {
+      statusCode: 200,
+      body: {
+        success: true,
+        accountType: 'admin',
+        message: 'Login berhasil! Selamat datang Admin.',
+        user: {
+          id: adminUser.id,
+          username: adminUser.username,
+          name: adminUser.name,
+          role: adminUser.role,
+        },
+      },
+    };
+  }
+
+  // 2. Check Student account (by username or NIS)
+  let accountMatch: {
+    id: number;
+    student_id: number;
+    username: string;
+    password_hash: string;
+    is_active: number;
+  } | null = null;
+  let studentWithoutAccount = false;
+
+  const { data: byUsername } = await supabase
+    .from('student_accounts')
+    .select('id, student_id, username, password_hash, is_active')
+    .ilike('username', cleanId)
+    .maybeSingle();
+
+  if (byUsername) {
+    accountMatch = byUsername;
+  } else {
+    const { data: studentByNis } = await supabase
+      .from('students')
+      .select('id')
+      .ilike('nis', cleanId)
+      .maybeSingle();
+
+    if (studentByNis) {
+      const { data: byStudentId } = await supabase
+        .from('student_accounts')
+        .select('id, student_id, username, password_hash, is_active')
+        .eq('student_id', studentByNis.id)
+        .maybeSingle();
+
+      if (byStudentId) {
+        accountMatch = byStudentId;
+      } else {
+        studentWithoutAccount = true;
+      }
+    }
+  }
+
+  if (accountMatch) {
+    if (accountMatch.is_active !== 1) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: 'Akun siswa Anda sedang dinonaktifkan oleh Admin Sekolah.',
+        },
+      };
+    }
+
+    if (bcrypt.compareSync(password, accountMatch.password_hash)) {
+      const [{ data: studentRow }, { count: faceCount }] = await Promise.all([
+        supabase
+          .from('students')
+          .select('id, nis, name, gender, class_name, photo_url, phone, address')
+          .eq('id', accountMatch.student_id)
+          .single(),
+        supabase
+          .from('face_data')
+          .select('id', { count: 'exact', head: true })
+          .eq('student_id', accountMatch.student_id),
+      ]);
+
+      if (studentRow) {
+        const token = createStudentToken(studentRow.id, studentRow.nis);
+        const isDefaultPassword = bcrypt.compareSync(
+          DEFAULT_STUDENT_PASSWORD,
+          accountMatch.password_hash
+        );
+
+        return {
+          statusCode: 200,
+          body: {
+            success: true,
+            accountType: 'siswa',
+            message: `Login berhasil! Selamat datang, ${studentRow.name}.`,
+            token,
+            student: {
+              username: accountMatch.username,
+              id: studentRow.id,
+              nis: studentRow.nis,
+              name: studentRow.name,
+              gender: studentRow.gender,
+              class_name: studentRow.class_name,
+              photo_url: studentRow.photo_url,
+              phone: studentRow.phone,
+              address: studentRow.address,
+              face_samples_count: faceCount || 0,
+              is_default_password: isDefaultPassword,
+            },
+          },
+        };
+      }
+    }
+  }
+
+  if (!adminUser && studentWithoutAccount) {
+    return {
+      statusCode: 401,
+      body: {
+        success: false,
+        message: 'Akun login siswa Anda belum dibuat oleh Admin Sekolah.',
+      },
+    };
+  }
+
+  return {
+    statusCode: 401,
+    body: {
+      success: false,
+      message: 'Username / NIS atau Password tidak sesuai.',
     },
   };
 }

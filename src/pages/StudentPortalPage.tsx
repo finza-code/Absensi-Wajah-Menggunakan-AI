@@ -786,7 +786,7 @@ export const StudentPortalPage: React.FC<StudentPortalPageProps> = ({
                         Segera Ganti Password Default Anda
                       </h2>
                       <p className="text-xs text-amber-900 mt-0.5 leading-relaxed">
-                        Akun Anda masih menggunakan password bawaan sekolah (<span className="font-mono font-semibold">man9kepuhdoko</span>). Demi keamanan, ubah ke password pribadi Anda sendiri.
+                        Akun Anda masih menggunakan password bawaan sekolah (<span className="font-mono font-semibold">absensipintar123</span>). Demi keamanan, ubah ke password pribadi Anda sendiri.
                       </p>
                     </div>
                   </div>

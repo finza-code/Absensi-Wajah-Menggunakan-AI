@@ -21,7 +21,7 @@ import * as supabaseStore from './supabaseStore.js';
 export const apiRouter = Router();
 
 const STUDENT_TOKEN_SECRET = process.env.STUDENT_TOKEN_SECRET || 'presensi-pintar-student-portal-secret-2026';
-const DEFAULT_STUDENT_PASSWORD = 'man9kepuhdoko';
+const DEFAULT_STUDENT_PASSWORD = 'absensipintar123';
 
 function createStudentToken(studentId: number, nis: string): string {
   const payload = Buffer.from(
@@ -237,6 +237,200 @@ apiRouter.get('/auth/me', async (_req: Request, res: Response): Promise<void> =>
     role: string;
   };
   res.json({ success: true, user });
+});
+
+apiRouter.put('/auth/password', async (req: Request, res: Response): Promise<void> => {
+  const username = String(req.body?.username || '').trim();
+  const currentPassword = String(req.body?.current_password || '');
+  const newPassword = String(req.body?.new_password || '').trim();
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseChangeAdminPassword(username, currentPassword, newPassword)
+    );
+    return;
+  }
+
+  if (!currentPassword || !newPassword) {
+    res.status(400).json({
+      success: false,
+      message: 'Password saat ini dan password baru wajib diisi.',
+    });
+    return;
+  }
+
+  if (newPassword.length < 4) {
+    res.status(400).json({
+      success: false,
+      message: 'Password baru minimal 4 karakter.',
+    });
+    return;
+  }
+
+  const user = (username
+    ? db
+        .prepare('SELECT id, username, password_hash FROM users WHERE LOWER(username) = LOWER(?)')
+        .get(username)
+    : db.prepare('SELECT id, username, password_hash FROM users LIMIT 1').get()) as
+    | { id: number; username: string; password_hash: string }
+    | undefined;
+
+  if (!user) {
+    res.status(404).json({ success: false, message: 'Akun admin tidak ditemukan.' });
+    return;
+  }
+
+  if (!bcrypt.compareSync(currentPassword, user.password_hash)) {
+    res.status(401).json({ success: false, message: 'Password saat ini tidak sesuai.' });
+    return;
+  }
+
+  const newHash = bcrypt.hashSync(newPassword, 10);
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, user.id);
+
+  res.json({
+    success: true,
+    message: 'Password admin berhasil diperbarui.',
+  });
+});
+
+apiRouter.post('/auth/unified-login', async (req: Request, res: Response): Promise<void> => {
+  const identifier = String(
+    req.body?.identifier || req.body?.username || req.body?.nis || ''
+  ).trim();
+  const password = String(req.body?.password || '');
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseUnifiedLogin(identifier, password, createStudentToken)
+    );
+    return;
+  }
+
+  if (!identifier || !password) {
+    res.status(400).json({
+      success: false,
+      message: 'Username / NIS dan Password wajib diisi.',
+    });
+    return;
+  }
+
+  // 1. Check Admin users table
+  const adminUser = db
+    .prepare('SELECT id, username, password_hash, name, role FROM users WHERE LOWER(username) = LOWER(?)')
+    .get(identifier) as
+    | { id: number; username: string; password_hash: string; name: string; role: string }
+    | undefined;
+
+  if (adminUser && bcrypt.compareSync(password, adminUser.password_hash)) {
+    res.json({
+      success: true,
+      accountType: 'admin',
+      message: 'Login berhasil! Selamat datang Admin.',
+      user: {
+        id: adminUser.id,
+        username: adminUser.username,
+        name: adminUser.name,
+        role: adminUser.role,
+      },
+    });
+    return;
+  }
+
+  // 2. Check Student account by username or NIS
+  const accountRow = db
+    .prepare(`
+      SELECT 
+        sa.id as account_id,
+        sa.username,
+        sa.password_hash,
+        sa.is_active,
+        s.id,
+        s.nis,
+        s.name,
+        s.gender,
+        s.class_name,
+        s.photo_url,
+        s.phone,
+        s.address,
+        COUNT(f.id) as face_samples_count
+      FROM student_accounts sa
+      INNER JOIN students s ON sa.student_id = s.id
+      LEFT JOIN face_data f ON s.id = f.student_id
+      WHERE LOWER(sa.username) = LOWER(?) OR LOWER(s.nis) = LOWER(?)
+      GROUP BY s.id
+    `)
+    .get(identifier, identifier) as
+    | {
+        account_id: number;
+        username: string;
+        password_hash: string;
+        is_active: number;
+        id: number;
+        nis: string;
+        name: string;
+        gender: 'L' | 'P';
+        class_name: string;
+        photo_url?: string;
+        phone?: string;
+        address?: string;
+        face_samples_count: number;
+      }
+    | undefined;
+
+  if (accountRow) {
+    if (accountRow.is_active !== 1) {
+      res.status(403).json({
+        success: false,
+        message: 'Akun siswa Anda sedang dinonaktifkan oleh Admin Sekolah.',
+      });
+      return;
+    }
+
+    if (bcrypt.compareSync(password, accountRow.password_hash)) {
+      const token = createStudentToken(accountRow.id, accountRow.nis);
+      const isDefaultPassword = bcrypt.compareSync(
+        DEFAULT_STUDENT_PASSWORD,
+        accountRow.password_hash
+      );
+      const {
+        password_hash: _omitted,
+        account_id: _accId,
+        is_active: _active,
+        ...safeStudent
+      } = accountRow;
+
+      res.json({
+        success: true,
+        accountType: 'siswa',
+        message: `Login berhasil! Selamat datang, ${accountRow.name}.`,
+        token,
+        student: {
+          ...safeStudent,
+          is_default_password: isDefaultPassword,
+        },
+      });
+      return;
+    }
+  }
+
+  if (!adminUser) {
+    const studentExistsWithoutAccount = db
+      .prepare('SELECT id FROM students WHERE LOWER(nis) = LOWER(?)')
+      .get(identifier);
+    if (studentExistsWithoutAccount) {
+      res.status(401).json({
+        success: false,
+        message: 'Akun login siswa Anda belum dibuat oleh Admin Sekolah.',
+      });
+      return;
+    }
+  }
+
+  res.status(401).json({
+    success: false,
+    message: 'Username / NIS atau Password tidak sesuai.',
+  });
 });
 
 // ==========================================
@@ -602,6 +796,89 @@ apiRouter.put('/students/:id', async (req: Request, res: Response): Promise<void
   }
 
   res.json({ success: true, message: 'Data siswa berhasil diperbarui.' });
+});
+
+apiRouter.delete('/students', async (req: Request, res: Response): Promise<void> => {
+  const { mode = 'selected', ids, q, class_name, confirmation } = req.body || {};
+
+  const cleanConfirm = String(confirmation ?? '').trim().toLowerCase();
+  if (cleanConfirm !== 'hapus data') {
+    res.status(400).json({
+      success: false,
+      message: 'Validasi gagal. Ketik "hapus data" untuk menghapus data siswa.',
+    });
+    return;
+  }
+
+  if (await isSupabaseActive()) {
+    await sendStoreResult(res, () =>
+      supabaseStore.supabaseDeleteStudentsBulk({ mode, ids, q, class_name })
+    );
+    return;
+  }
+
+  if (mode === 'all') {
+    const result = db.prepare('DELETE FROM students').run();
+    res.json({
+      success: true,
+      deleted_count: result.changes,
+      message: `Seluruh data siswa (${result.changes} siswa) berhasil dihapus.`,
+    });
+    return;
+  }
+
+  if (mode === 'selected') {
+    const cleanIds = Array.isArray(ids)
+      ? Array.from(
+          new Set(ids.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))
+        )
+      : [];
+    if (cleanIds.length === 0) {
+      res.status(400).json({
+        success: false,
+        message: 'Pilih minimal 1 data siswa yang ingin dihapus.',
+      });
+      return;
+    }
+    const placeholders = cleanIds.map(() => '?').join(',');
+    const result = db
+      .prepare(`DELETE FROM students WHERE id IN (${placeholders})`)
+      .run(...cleanIds);
+
+    res.json({
+      success: true,
+      deleted_count: result.changes,
+      message: `${result.changes} data siswa pilihan beserta relasi terkait berhasil dihapus.`,
+    });
+    return;
+  }
+
+  let selectSql = `
+    SELECT s.id
+    FROM students s
+    LEFT JOIN student_accounts sa ON s.id = sa.student_id
+  `;
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (q) {
+    conditions.push('(s.name LIKE ? OR s.nis LIKE ? OR sa.username LIKE ?)');
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  if (class_name && class_name !== 'Semua Kelas') {
+    conditions.push('s.class_name = ?');
+    params.push(class_name);
+  }
+  if (conditions.length > 0) {
+    selectSql += ' WHERE ' + conditions.join(' AND ');
+  }
+
+  const result = db.prepare(`DELETE FROM students WHERE id IN (${selectSql})`).run(...params);
+  res.json({
+    success: true,
+    deleted_count: result.changes,
+    message: `${result.changes} data siswa beserta relasi terkait berhasil dihapus.`,
+  });
 });
 
 apiRouter.delete('/students/:id', async (req: Request, res: Response): Promise<void> => {
@@ -1059,6 +1336,7 @@ apiRouter.delete('/attendance/:id', async (req: Request, res: Response): Promise
 apiRouter.delete('/attendance', async (req: Request, res: Response): Promise<void> => {
   const {
     mode = 'filtered',
+    ids,
     date,
     startDate,
     endDate,
@@ -1081,6 +1359,7 @@ apiRouter.delete('/attendance', async (req: Request, res: Response): Promise<voi
     await sendStoreResult(res, () =>
       supabaseStore.supabaseDeleteAttendanceBulk({
         mode,
+        ids,
         date,
         startDate,
         endDate,
@@ -1098,6 +1377,31 @@ apiRouter.delete('/attendance', async (req: Request, res: Response): Promise<voi
       success: true,
       deleted_count: result.changes,
       message: `Seluruh data absensi (${result.changes} catatan) berhasil dihapus.`,
+    });
+    return;
+  }
+
+  if (mode === 'selected') {
+    const cleanIds = Array.isArray(ids)
+      ? Array.from(
+          new Set(ids.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0))
+        )
+      : [];
+    if (cleanIds.length === 0) {
+      res.status(400).json({
+        success: false,
+        message: 'Pilih minimal 1 data absensi yang ingin dihapus.',
+      });
+      return;
+    }
+    const placeholders = cleanIds.map(() => '?').join(',');
+    const result = db
+      .prepare(`DELETE FROM attendances WHERE id IN (${placeholders})`)
+      .run(...cleanIds);
+    res.json({
+      success: true,
+      deleted_count: result.changes,
+      message: `${result.changes} data absensi pilihan berhasil dihapus.`,
     });
     return;
   }

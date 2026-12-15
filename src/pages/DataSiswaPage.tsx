@@ -49,7 +49,7 @@ interface DataSiswaPageProps {
   settings?: SystemSettings;
 }
 
-const DEFAULT_STUDENT_PASSWORD = 'man9kepuhdoko';
+const DEFAULT_STUDENT_PASSWORD = 'absensipintar123';
 
 function StudentAvatar({
   src,
@@ -108,6 +108,13 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [isFaceCaptureModalOpen, setIsFaceCaptureModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+
+  // Selection & Bulk delete students state
+  const [selectedStudentIds, setSelectedStudentIds] = useState<number[]>([]);
+  const [isBulkDeleteModalOpen, setIsBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleteMode, setBulkDeleteMode] = useState<'selected' | 'filtered' | 'all'>('selected');
+  const [bulkConfirmText, setBulkConfirmText] = useState('');
+  const [isDeletingBulk, setIsDeletingBulk] = useState(false);
 
   // Import Students (without face) state
   const [importFileName, setImportFileName] = useState('');
@@ -197,6 +204,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
       const data = await res.json();
       if (data.success) {
         setStudents(data.students);
+        setSelectedStudentIds([]);
         if (Array.isArray(data.classes)) {
           setAvailableClasses(data.classes);
         }
@@ -275,6 +283,54 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
       } catch (err) {
         showError('Kesalahan Server', 'Tidak dapat menghapus data siswa.');
       }
+    }
+  };
+
+  // Bulk delete selected / filtered / all students
+  const handleBulkDeleteStudentsSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (bulkDeleteMode === 'selected' && selectedStudentIds.length === 0) {
+      showError('Belum Ada Data Dipilih', 'Centang minimal 1 siswa terlebih dahulu.');
+      return;
+    }
+    if (bulkConfirmText.trim().toLowerCase() !== 'hapus data') {
+      showError('Validasi Gagal', 'Anda wajib mengetik kata "hapus data" dengan benar.');
+      return;
+    }
+
+    setIsDeletingBulk(true);
+    try {
+      const payload: Record<string, unknown> = {
+        mode: bulkDeleteMode,
+        confirmation: bulkConfirmText.trim().toLowerCase(),
+      };
+
+      if (bulkDeleteMode === 'selected') {
+        payload.ids = selectedStudentIds;
+      } else if (bulkDeleteMode === 'filtered') {
+        if (searchQuery) payload.q = searchQuery;
+        if (selectedClass && selectedClass !== 'Semua Kelas') payload.class_name = selectedClass;
+      }
+
+      const res = await fetch('/api/students', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setIsBulkDeleteModalOpen(false);
+        setBulkConfirmText('');
+        setSelectedStudentIds([]);
+        await showSuccess('Data Siswa Dihapus', data.message);
+        fetchStudents();
+      } else {
+        showError('Gagal Menghapus', data.message || 'Tidak dapat menghapus data siswa.');
+      }
+    } catch {
+      showError('Kesalahan Server', 'Tidak dapat terhubung ke server.');
+    } finally {
+      setIsDeletingBulk(false);
     }
   };
 
@@ -840,6 +896,24 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
           <button
             type="button"
             onClick={() => {
+              setBulkDeleteMode(
+                selectedStudentIds.length > 0 ? 'selected' : students.length > 0 ? 'filtered' : 'all'
+              );
+              setBulkConfirmText('');
+              setIsBulkDeleteModalOpen(true);
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>
+              {selectedStudentIds.length > 0
+                ? `Hapus Data (${selectedStudentIds.length} dipilih)`
+                : 'Hapus Data'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setFormData({
                 nis: '',
                 name: '',
@@ -900,6 +974,23 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
               <tr>
+                <th className="py-3 px-4 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    aria-label="Pilih semua siswa yang tampil"
+                    checked={
+                      students.length > 0 && students.every((s) => selectedStudentIds.includes(s.id))
+                    }
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedStudentIds(students.map((s) => s.id));
+                      } else {
+                        setSelectedStudentIds([]);
+                      }
+                    }}
+                    className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                  />
+                </th>
                 <th className="py-3 px-4 w-12 text-center">No</th>
                 <th className="py-3 px-4">Siswa</th>
                 <th className="py-3 px-4">NIS</th>
@@ -912,13 +1003,13 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     Memuat data siswa...
                   </td>
                 </tr>
               ) : students.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     Tidak ada data siswa yang cocok.
                   </td>
                 </tr>
@@ -927,9 +1018,34 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                   const hasFace = (student.face_samples_count || 0) > 0;
                   const hasAccount = Boolean(student.account_id);
                   const isAccountActive = student.account_is_active === 1;
+                  const isChecked = selectedStudentIds.includes(student.id);
 
                   return (
-                    <tr key={student.id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={student.id}
+                      className={`transition-colors ${
+                        isChecked ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <td className="py-3 px-4 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`Pilih siswa ${student.name}`}
+                          checked={isChecked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedStudentIds((prev) =>
+                                prev.includes(student.id) ? prev : [...prev, student.id]
+                              );
+                            } else {
+                              setSelectedStudentIds((prev) =>
+                                prev.filter((id) => id !== student.id)
+                              );
+                            }
+                          }}
+                          className="w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3 px-4 text-center font-mono tabular-nums text-slate-400">
                         {idx + 1}
                       </td>
@@ -2106,6 +2222,152 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                 </span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* MODAL 7: Hapus Data Siswa (Pilihan Tercentang / Filter / Semua) */}
+      {isBulkDeleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-6 py-4 bg-rose-700 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-5 h-5 text-rose-200" />
+                <h3 className="font-bold text-base">Hapus Data Siswa</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBulkDeleteModalOpen(false)}
+                className="p-1 rounded-lg text-rose-200 hover:text-white hover:bg-rose-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleBulkDeleteStudentsSubmit} className="p-6 space-y-4">
+              <div className="space-y-2.5">
+                <p className="text-xs font-semibold text-slate-700">
+                  Pilih opsi penghapusan data siswa:
+                </p>
+
+                <label
+                  className={`flex items-start gap-3 p-3.5 rounded-xl border transition-colors ${
+                    selectedStudentIds.length === 0
+                      ? 'opacity-60 cursor-not-allowed bg-slate-50 border-slate-200'
+                      : bulkDeleteMode === 'selected'
+                      ? 'bg-rose-50/70 border-rose-300 cursor-pointer'
+                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70 cursor-pointer'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="studentBulkDeleteMode"
+                    disabled={selectedStudentIds.length === 0}
+                    checked={bulkDeleteMode === 'selected'}
+                    onChange={() => setBulkDeleteMode('selected')}
+                    className="mt-0.5 text-rose-600 focus:ring-rose-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-slate-900 block">
+                      Hapus Data Pilihan Tercentang ({selectedStudentIds.length} siswa)
+                    </span>
+                    <span className="text-slate-500">
+                      {selectedStudentIds.length > 0
+                        ? 'Menghapus hanya siswa yang Anda centang beserta data wajah, akun login, dan riwayat absensinya.'
+                        : 'Centang minimal 1 siswa pada tabel terlebih dahulu untuk menggunakan opsi ini.'}
+                    </span>
+                  </div>
+                </label>
+
+                <label
+                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                    bulkDeleteMode === 'filtered'
+                      ? 'bg-rose-50/70 border-rose-300'
+                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="studentBulkDeleteMode"
+                    checked={bulkDeleteMode === 'filtered'}
+                    onChange={() => setBulkDeleteMode('filtered')}
+                    className="mt-0.5 text-rose-600 focus:ring-rose-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-slate-900 block">
+                      Hapus Data Sesuai Filter Saat Ini ({students.length} siswa)
+                    </span>
+                    <span className="text-slate-500">
+                      Menghapus seluruh siswa yang sedang tampil sesuai filter pencarian dan kelas.
+                    </span>
+                  </div>
+                </label>
+
+                <label
+                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                    bulkDeleteMode === 'all'
+                      ? 'bg-rose-50/70 border-rose-300'
+                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="studentBulkDeleteMode"
+                    checked={bulkDeleteMode === 'all'}
+                    onChange={() => setBulkDeleteMode('all')}
+                    className="mt-0.5 text-rose-600 focus:ring-rose-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-rose-800 block">
+                      Hapus Seluruh Data Siswa di Database
+                    </span>
+                    <span className="text-slate-500">
+                      Menghapus semua data siswa, akun login siswa, sampel wajah, dan seluruh riwayat absensi.
+                    </span>
+                  </div>
+                </label>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2">
+                <p className="text-xs text-rose-900">
+                  Tindakan ini tidak dapat dibatalkan. Ketik kata{' '}
+                  <span className="font-mono font-bold bg-white px-1.5 py-0.5 rounded border border-rose-200">
+                    hapus data
+                  </span>{' '}
+                  untuk mengonfirmasi:
+                </p>
+                <input
+                  type="text"
+                  value={bulkConfirmText}
+                  onChange={(e) => setBulkConfirmText(e.target.value)}
+                  placeholder="Ketik: hapus data"
+                  autoComplete="off"
+                  className="w-full px-3.5 py-2 text-xs font-mono text-slate-900 bg-white border border-rose-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-rose-500"
+                />
+              </div>
+
+              <div className="pt-2 flex items-center justify-end gap-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsBulkDeleteModalOpen(false)}
+                  className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isDeletingBulk ||
+                    bulkConfirmText.trim().toLowerCase() !== 'hapus data' ||
+                    (bulkDeleteMode === 'selected' && selectedStudentIds.length === 0) ||
+                    (bulkDeleteMode === 'filtered' && students.length === 0)
+                  }
+                  className="flex items-center gap-2 px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{isDeletingBulk ? 'Menghapus...' : 'Konfirmasi Hapus Data'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

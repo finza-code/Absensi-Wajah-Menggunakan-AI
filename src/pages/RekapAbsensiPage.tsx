@@ -43,9 +43,10 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
   const [totalStudentsCount, setTotalStudentsCount] = useState<number>(0);
   const [availableClasses, setAvailableClasses] = useState<string[]>([]);
 
-  // Bulk delete modal state
+  // Selection & Bulk delete modal state
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [isBulkDeleteModalOpen, setIsBulkDeleteModalOpen] = useState(false);
-  const [bulkDeleteMode, setBulkDeleteMode] = useState<'filtered' | 'all'>('filtered');
+  const [bulkDeleteMode, setBulkDeleteMode] = useState<'selected' | 'filtered' | 'all'>('filtered');
   const [bulkConfirmText, setBulkConfirmText] = useState('');
   const [isDeletingBulk, setIsDeletingBulk] = useState(false);
 
@@ -77,6 +78,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
       const data = await res.json();
       if (data.success) {
         setRecords(data.attendances || []);
+        setSelectedIds([]);
       }
 
       // Also get total student count
@@ -189,9 +191,13 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
     }
   };
 
-  // Delete filtered or all attendance records with typed validation "hapus data"
+  // Delete selected, filtered, or all attendance records with typed validation "hapus data"
   const handleBulkDeleteSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (bulkDeleteMode === 'selected' && selectedIds.length === 0) {
+      showError('Belum Ada Data Dipilih', 'Centang minimal 1 baris data absensi terlebih dahulu.');
+      return;
+    }
     if (bulkConfirmText.trim().toLowerCase() !== 'hapus data') {
       showError('Validasi Gagal', 'Anda wajib mengetik kata "hapus data" dengan benar.');
       return;
@@ -204,7 +210,9 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
         confirmation: bulkConfirmText.trim().toLowerCase(),
       };
 
-      if (bulkDeleteMode === 'filtered') {
+      if (bulkDeleteMode === 'selected') {
+        payload.ids = selectedIds;
+      } else if (bulkDeleteMode === 'filtered') {
         if (filterMode === 'single' && singleDate) {
           payload.date = singleDate;
         } else if (filterMode === 'range') {
@@ -231,6 +239,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
       if (res.ok && data.success) {
         setIsBulkDeleteModalOpen(false);
         setBulkConfirmText('');
+        setSelectedIds([]);
         await showSuccess('Data Absensi Dihapus', data.message);
         fetchRecords();
       } else {
@@ -286,14 +295,18 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
           <button
             type="button"
             onClick={() => {
-              setBulkDeleteMode(records.length > 0 ? 'filtered' : 'all');
+              setBulkDeleteMode(
+                selectedIds.length > 0 ? 'selected' : records.length > 0 ? 'filtered' : 'all'
+              );
               setBulkConfirmText('');
               setIsBulkDeleteModalOpen(true);
             }}
             className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition-colors cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
-            <span>Hapus Data</span>
+            <span>
+              {selectedIds.length > 0 ? `Hapus Data (${selectedIds.length} dipilih)` : 'Hapus Data'}
+            </span>
           </button>
         </div>
       </div>
@@ -516,6 +529,21 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50/80 text-slate-600 font-bold border-b border-slate-200">
               <tr>
+                <th className="py-3 px-4 w-10 text-center">
+                  <input
+                    type="checkbox"
+                    aria-label="Pilih semua data absensi yang tampil"
+                    checked={records.length > 0 && records.every((r) => selectedIds.includes(r.id))}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedIds(records.map((r) => r.id));
+                      } else {
+                        setSelectedIds([]);
+                      }
+                    }}
+                    className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600 cursor-pointer"
+                  />
+                </th>
                 <th className="py-3 px-4 w-12 text-center">No</th>
                 <th className="py-3 px-4">Tanggal</th>
                 <th className="py-3 px-4">Jam</th>
@@ -531,13 +559,13 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={11} className="py-12 text-center text-slate-400">
                     Memuat data rekapitulasi...
                   </td>
                 </tr>
               ) : records.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={11} className="py-12 text-center text-slate-400">
                     Tidak ada catatan presensi pada kriteria filter ini.
                   </td>
                 </tr>
@@ -546,9 +574,30 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
                   const isLate = r.status === 'Terlambat';
                   const isIzin = r.status === 'Izin';
                   const isSakit = r.status === 'Sakit';
+                  const isChecked = selectedIds.includes(r.id);
 
                   return (
-                    <tr key={r.id} className="hover:bg-slate-50/70 transition-colors">
+                    <tr
+                      key={r.id}
+                      className={`transition-colors ${
+                        isChecked ? 'bg-rose-50/40' : 'hover:bg-slate-50/70'
+                      }`}
+                    >
+                      <td className="py-3 px-4 text-center">
+                        <input
+                          type="checkbox"
+                          aria-label={`Pilih catatan ${r.student_name}`}
+                          checked={isChecked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedIds((prev) => (prev.includes(r.id) ? prev : [...prev, r.id]));
+                            } else {
+                              setSelectedIds((prev) => prev.filter((id) => id !== r.id));
+                            }
+                          }}
+                          className="w-4 h-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-3 px-4 text-center font-mono text-slate-400">
                         {idx + 1}
                       </td>
@@ -636,8 +685,37 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
             <form onSubmit={handleBulkDeleteSubmit} className="p-6 space-y-4">
               <div className="space-y-2.5">
                 <p className="text-xs font-semibold text-slate-700">
-                  Pilih cakupan data absensi yang ingin dihapus:
+                  Pilih opsi penghapusan data absensi:
                 </p>
+
+                <label
+                  className={`flex items-start gap-3 p-3.5 rounded-xl border transition-colors ${
+                    selectedIds.length === 0
+                      ? 'opacity-60 cursor-not-allowed bg-slate-50 border-slate-200'
+                      : bulkDeleteMode === 'selected'
+                      ? 'bg-rose-50/70 border-rose-300 cursor-pointer'
+                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70 cursor-pointer'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="bulkDeleteMode"
+                    disabled={selectedIds.length === 0}
+                    checked={bulkDeleteMode === 'selected'}
+                    onChange={() => setBulkDeleteMode('selected')}
+                    className="mt-0.5 text-rose-600 focus:ring-rose-500"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-slate-900 block">
+                      Hapus Data Pilihan Tercentang ({selectedIds.length} catatan)
+                    </span>
+                    <span className="text-slate-500">
+                      {selectedIds.length > 0
+                        ? 'Menghapus hanya baris absensi yang Anda centang pada tabel.'
+                        : 'Centang minimal 1 baris pada tabel terlebih dahulu untuk menggunakan opsi ini.'}
+                    </span>
+                  </div>
+                </label>
 
                 <label
                   className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
@@ -719,6 +797,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
                   disabled={
                     isDeletingBulk ||
                     bulkConfirmText.trim().toLowerCase() !== 'hapus data' ||
+                    (bulkDeleteMode === 'selected' && selectedIds.length === 0) ||
                     (bulkDeleteMode === 'filtered' && records.length === 0)
                   }
                   className="flex items-center gap-2 px-5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-semibold transition-colors disabled:opacity-50 cursor-pointer"

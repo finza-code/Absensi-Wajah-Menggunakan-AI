@@ -25,7 +25,7 @@ interface AkunSiswaPageProps {
   onOpenDataSiswa?: (searchNis?: string) => void;
 }
 
-const DEFAULT_STUDENT_PASSWORD = 'man9kepuhdoko';
+const DEFAULT_STUDENT_PASSWORD = 'absensipintar123';
 
 function StudentAvatar({
   src,

@@ -11,11 +11,14 @@ import {
   User as UserIcon,
   CalendarCheck,
   LogOut,
+  Maximize2,
+  Minimize2,
+  KeyRound,
 } from 'lucide-react';
 import { Student, SystemSettings } from '../types/index.ts';
 import { StudentNavTab } from './StudentSidebar.tsx';
 import { getWIBTimeString, getWIBDisplayDate } from '../utils/timezone.ts';
-import { showConfirm, showSuccess } from '../utils/sweetalert.ts';
+import { showConfirm } from '../utils/sweetalert.ts';
 
 interface StudentNavbarProps {
   onOpenSidebar: () => void;
@@ -42,6 +45,9 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
   const [currentDate, setCurrentDate] = useState<string>(() => getWIBDisplayDate(new Date(), true));
   const [imgFailed, setImgFailed] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
+    typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false
+  );
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -69,13 +75,30 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setProfileMenuOpen(false);
     };
+    const handleFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
     document.addEventListener('mousedown', handleOutsideClick);
     document.addEventListener('keydown', handleEscape);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
     return () => {
       document.removeEventListener('mousedown', handleOutsideClick);
       document.removeEventListener('keydown', handleEscape);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
     };
   }, []);
+
+  const handleToggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore if fullscreen is blocked by embedded iframe permissions
+    }
+  };
 
   const initials =
     student.name
@@ -94,8 +117,19 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
       'Batal'
     );
     if (confirmed) {
-      await showSuccess('Berhasil Keluar', 'Anda telah keluar dari portal siswa.');
       onLogout();
+    }
+  };
+
+  const handleGoToChangePassword = () => {
+    setProfileMenuOpen(false);
+    if (onNavigateTab) {
+      onNavigateTab('profil');
+      setTimeout(() => {
+        const input = document.getElementById('student-current-pin');
+        input?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        input?.focus();
+      }, 120);
     }
   };
 
@@ -141,7 +175,7 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
         </div>
       </div>
 
-      {/* Right: Live WIB Date/Clock, AI Status & Top-Right Student Profile */}
+      {/* Right: Live WIB Date/Clock, AI Status, Fullscreen & Top-Right Student Profile */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         <div className="hidden xl:flex items-center gap-3 px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 whitespace-nowrap shrink-0">
           <div className="flex items-center gap-1.5">
@@ -168,6 +202,21 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
             </>
           )}
         </div>
+
+        {/* Fullscreen Button immediately left of Profile */}
+        <button
+          type="button"
+          onClick={handleToggleFullscreen}
+          title={isFullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}
+          aria-label={isFullscreen ? 'Keluar Layar Penuh' : 'Layar Penuh'}
+          className="p-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-600 hover:text-emerald-700 transition-colors cursor-pointer shrink-0"
+        >
+          {isFullscreen ? (
+            <Minimize2 className="w-4 h-4" />
+          ) : (
+            <Maximize2 className="w-4 h-4" />
+          )}
+        </button>
 
         {/* Top-Right Student Profile Dropdown */}
         <div className="relative" ref={profileMenuRef}>
@@ -216,6 +265,11 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
                 <p className="text-[11px] text-slate-500 font-mono tabular-nums truncate mt-0.5">
                   NIS {student.nis} · {student.class_name}
                 </p>
+                {student.username && (
+                  <p className="text-[11px] text-slate-400 font-mono truncate mt-0.5">
+                    @{student.username}
+                  </p>
+                )}
               </div>
 
               <div className="p-1.5 space-y-0.5">
@@ -232,6 +286,16 @@ export const StudentNavbar: React.FC<StudentNavbarProps> = ({
                     >
                       <UserIcon className="w-4 h-4 text-slate-400" />
                       <span>Profil Saya</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handleGoToChangePassword}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-emerald-700 transition-colors cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4 text-slate-400" />
+                      <span>Ganti Password</span>
                     </button>
 
                     <button
