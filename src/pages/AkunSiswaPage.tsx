@@ -157,7 +157,7 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
   const openCreateForExisting = (item: StudentAccountItem) => {
     setCreateForStudent(item);
     setExistingAccForm({
-      username: item.nis,
+      username: item.name,
       password: DEFAULT_STUDENT_PASSWORD,
       is_active: true,
     });
@@ -209,7 +209,7 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
   const openEditAccountModal = (item: StudentAccountItem) => {
     setEditingAccount(item);
     setEditAccForm({
-      username: item.username || item.nis,
+      username: item.username || item.name,
       password: '',
       is_active: item.is_active === 1,
     });
@@ -634,8 +634,8 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
                   required
                   value={existingAccForm.username}
                   onChange={(e) => setExistingAccForm({ ...existingAccForm, username: e.target.value })}
-                  placeholder="Contoh: 202601001"
-                  className="w-full px-3.5 py-2 text-xs font-mono text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none"
+                  placeholder="Otomatis mengikuti nama lengkap"
+                  className="w-full px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none"
                 />
               </div>
 
@@ -735,7 +735,7 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
                   required
                   value={editAccForm.username}
                   onChange={(e) => setEditAccForm({ ...editAccForm, username: e.target.value })}
-                  className="w-full px-3.5 py-2 text-xs font-mono text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none"
+                  className="w-full px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none"
                 />
               </div>
 

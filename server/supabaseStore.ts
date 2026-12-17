@@ -1083,7 +1083,7 @@ export async function supabaseCreateStudent(
   }
 
   const shouldCreateAccount = Boolean(create_account);
-  const cleanAccountUser = String(account_username || cleanNis).trim();
+  const cleanAccountUser = String(account_username || name || '').trim();
   const rawAccountPass = typeof account_password === 'string' ? account_password.trim() : '';
   const cleanAccountPass = rawAccountPass || DEFAULT_STUDENT_PASSWORD;
 
@@ -1546,20 +1546,20 @@ export async function supabaseImportStudents(
     };
   }
 
-  const insertedStudents: Array<{ id: number; nis: string }> = [];
+  const insertedStudents: Array<{ id: number; nis: string; name: string }> = [];
   for (let i = 0; i < validEntries.length; i += 200) {
     const chunk = validEntries.slice(i, i + 200);
     const { data, error } = await supabase
       .from('students')
       .insert(chunk)
-      .select('id, nis');
+      .select('id, nis, name');
     if (error) {
       return {
         statusCode: 400,
         body: { success: false, message: `Gagal mengimpor siswa: ${error.message}` },
       };
     }
-    insertedStudents.push(...((data || []) as Array<{ id: number; nis: string }>));
+    insertedStudents.push(...((data || []) as Array<{ id: number; nis: string; name: string }>));
   }
 
   const shouldCreateAccounts = Boolean(create_accounts);
@@ -1575,12 +1575,13 @@ export async function supabaseImportStudents(
     }> = [];
 
     for (const s of insertedStudents) {
-      const usernameKey = s.nis.trim().toLowerCase();
-      if (!existingUsernameSet.has(usernameKey)) {
+      const cleanAccountUsername = s.name.trim();
+      const usernameKey = cleanAccountUsername.toLowerCase();
+      if (cleanAccountUsername && !existingUsernameSet.has(usernameKey)) {
         existingUsernameSet.add(usernameKey);
         accountsToInsert.push({
           student_id: s.id,
-          username: s.nis,
+          username: cleanAccountUsername,
           password_hash: defaultPasswordHash,
           is_active: 1,
         });
@@ -2435,7 +2436,7 @@ export async function supabaseCreateStudentAccount(
     is_active = true,
   } = body || {};
 
-  const cleanUsername = String(username || '').trim();
+  const cleanUsername = String(username || name || '').trim();
   const rawPassword = typeof password === 'string' ? password.trim() : '';
   const cleanPassword = rawPassword || DEFAULT_STUDENT_PASSWORD;
 

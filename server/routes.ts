@@ -1275,7 +1275,7 @@ apiRouter.post('/students', async (req: Request, res: Response): Promise<void> =
   }
 
   const shouldCreateAccount = Boolean(create_account);
-  const cleanAccountUser = String(account_username || cleanNis).trim();
+  const cleanAccountUser = String(account_username || name || '').trim();
   const rawAccountPass = typeof account_password === 'string' ? account_password.trim() : '';
   const cleanAccountPass = rawAccountPass || DEFAULT_STUDENT_PASSWORD;
 
@@ -1741,9 +1741,10 @@ apiRouter.post('/students/import', async (req: Request, res: Response): Promise<
       importedCount += 1;
 
       if (shouldCreateAccounts) {
-        const usernameKey = entry.nis.toLowerCase();
-        if (!existingUsernameSet.has(usernameKey)) {
-          insertAccount.run(result.lastInsertRowid, entry.nis, defaultPasswordHash);
+        const cleanAccountUsername = entry.name.trim();
+        const usernameKey = cleanAccountUsername.toLowerCase();
+        if (cleanAccountUsername && !existingUsernameSet.has(usernameKey)) {
+          insertAccount.run(result.lastInsertRowid, cleanAccountUsername, defaultPasswordHash);
           existingUsernameSet.add(usernameKey);
           accountsCreatedCount += 1;
         }
@@ -2609,7 +2610,7 @@ apiRouter.post('/student-accounts', async (req: Request, res: Response): Promise
     is_active = true,
   } = req.body || {};
 
-  const cleanUsername = String(username || '').trim();
+  const cleanUsername = String(username || name || '').trim();
   const rawPassword = typeof password === 'string' ? password.trim() : '';
   const cleanPassword = rawPassword || DEFAULT_STUDENT_PASSWORD;
 

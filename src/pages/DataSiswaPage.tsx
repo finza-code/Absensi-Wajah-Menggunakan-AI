@@ -417,7 +417,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
   const openQuickCreateAccount = (student: Student) => {
     setQuickAccountStudent(student);
     setQuickAccountForm({
-      username: student.nis,
+      username: student.name,
       password: DEFAULT_STUDENT_PASSWORD,
       is_active: true,
     });
@@ -1231,13 +1231,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                     type="text"
                     required
                     value={formData.nis}
-                    onChange={(e) => {
-                      const nextNis = e.target.value;
-                      setFormData({ ...formData, nis: nextNis });
-                      if (!accountUsernameEdited) {
-                        setAddAccountData((prev) => ({ ...prev, username: nextNis }));
-                      }
-                    }}
+                    onChange={(e) => setFormData({ ...formData, nis: e.target.value })}
                     placeholder="Contoh: 202601007"
                     className="w-full px-3.5 py-2 text-xs font-mono border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                   />
@@ -1269,7 +1263,13 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                   type="text"
                   required
                   value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setFormData({ ...formData, name: nextName });
+                    if (!accountUsernameEdited) {
+                      setAddAccountData((prev) => ({ ...prev, username: nextName }));
+                    }
+                  }}
                   placeholder="Masukkan nama lengkap siswa"
                   className="w-full px-3.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                 />
@@ -1454,8 +1454,8 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                             setAccountUsernameEdited(true);
                             setAddAccountData({ ...addAccountData, username: e.target.value });
                           }}
-                          placeholder="Otomatis mengikuti NIS"
-                          className="w-full px-3 py-2 text-xs font-mono text-slate-900 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:outline-none"
+                          placeholder="Otomatis mengikuti Nama Lengkap"
+                          className="w-full px-3 py-2 text-xs text-slate-900 bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:outline-none"
                         />
                       </div>
 
@@ -2006,8 +2006,8 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                   onChange={(e) =>
                     setQuickAccountForm({ ...quickAccountForm, username: e.target.value })
                   }
-                  placeholder="Contoh: 202601001"
-                  className="w-full px-3.5 py-2 text-xs font-mono text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none"
+                  placeholder="Otomatis mengikuti nama lengkap"
+                  className="w-full px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none"
                 />
               </div>
 
@@ -2204,7 +2204,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                       className="w-4 h-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-600"
                     />
                     <span>
-                      Sekaligus buatkan akun login siswa (Username = NIS, Password default:{' '}
+                      Sekaligus buatkan akun login siswa (Username = Nama Lengkap, Password default:{' '}
                       <span className="font-mono font-semibold text-slate-900">{DEFAULT_STUDENT_PASSWORD}</span>)
                     </span>
                   </label>
