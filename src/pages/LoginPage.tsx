@@ -12,7 +12,7 @@ import { showError, showQuickSuccess } from '../utils/sweetalert.ts';
 
 interface LoginPageProps {
   settings: SystemSettings;
-  onAdminLoginSuccess: (user: User) => void;
+  onAdminLoginSuccess: (user: User, token: string) => void;
   onStudentLoginSuccess: (session: StudentSession) => void;
 }
 
@@ -30,7 +30,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     const cleanIdentifier = identifier.trim();
     if (!cleanIdentifier || !password) {
-      showError('Validasi Gagal', 'Username / NIS dan Password wajib diisi.');
+      showError('Validasi Gagal', 'Username dan Password wajib diisi.');
       return;
     }
 
@@ -44,9 +44,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       const data = await res.json();
 
       if (res.ok && data.success) {
-        if (data.accountType === 'admin' && data.user) {
+        if (data.accountType === 'admin' && data.user && data.token) {
           await showQuickSuccess('Login Berhasil!', `Selamat datang, ${data.user.name}.`);
-          onAdminLoginSuccess(data.user);
+          onAdminLoginSuccess(data.user, data.token);
           return;
         }
         if (data.accountType === 'siswa' && data.token && data.student) {
@@ -59,7 +59,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         }
       }
 
-      showError('Login Gagal', data.message || 'Username / NIS atau password tidak sesuai.');
+      showError('Login Gagal', data.message || 'Username atau password tidak sesuai.');
     } catch {
       showError('Kesalahan Sistem', 'Tidak dapat menghubungi server sekolah.');
     } finally {
@@ -90,7 +90,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               htmlFor="unified-login-identifier"
               className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5"
             >
-              Username / NIS
+              Username
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
@@ -101,7 +101,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 type="text"
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="Masukkan username atau NIS"
+                placeholder="Masukkan username Anda"
                 className="w-full pl-11 pr-4 py-3 text-sm text-slate-800 bg-slate-50/50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:bg-white transition-all"
                 autoComplete="username"
                 required

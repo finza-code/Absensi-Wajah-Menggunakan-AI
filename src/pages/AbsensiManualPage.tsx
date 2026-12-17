@@ -9,16 +9,19 @@ import {
   Lock,
   RefreshCw,
 } from 'lucide-react';
-import { Student, AttendanceRecord, SystemSettings } from '../types/index.ts';
+import { Student, AttendanceRecord, SystemSettings, User } from '../types/index.ts';
 import { getWIBDateString } from '../utils/timezone.ts';
 import { getHolidayInfoForDate, formatIndonesianShortDate } from '../utils/holidays.ts';
+import { staffFetch } from '../utils/staffApi.ts';
 import { showDuplicateAlert, showError, showSuccess } from '../utils/sweetalert.ts';
 
 interface AbsensiManualPageProps {
   settings: SystemSettings;
+  user?: User | null;
 }
 
-export const AbsensiManualPage: React.FC<AbsensiManualPageProps> = ({ settings }) => {
+export const AbsensiManualPage: React.FC<AbsensiManualPageProps> = ({ settings, user }) => {
+  const scopedClass = user?.role === 'walikelas' ? (user.assigned_class || '') : '';
   const lateCutoffTime = settings.late_cutoff_time || '07:15';
   const todayWibDate = getWIBDateString();
   const todayHoliday = getHolidayInfoForDate(todayWibDate, settings);
@@ -30,7 +33,7 @@ export const AbsensiManualPage: React.FC<AbsensiManualPageProps> = ({ settings }
   const [loadingRecent, setLoadingRecent] = useState<boolean>(true);
 
   const [manualSearch, setManualSearch] = useState('');
-  const [manualClassFilter, setManualClassFilter] = useState('Semua Kelas');
+  const [manualClassFilter, setManualClassFilter] = useState(scopedClass || 'Semua Kelas');
   const [manualDate, setManualDate] = useState<string>(() => getWIBDateString());
   const [manualStudentId, setManualStudentId] = useState<number | ''>('');
   const [manualStatus, setManualStatus] = useState<'Izin' | 'Sakit' | 'Hadir' | 'Terlambat'>('Izin');
@@ -40,7 +43,7 @@ export const AbsensiManualPage: React.FC<AbsensiManualPageProps> = ({ settings }
   const loadAllStudents = useCallback(async () => {
     setLoadingStudents(true);
     try {
-      const res = await fetch('/api/students');
+      const res = await staffFetch('/api/students');
       const data = await res.json();
       if (data.success && Array.isArray(data.students)) {
         setAllStudents(data.students);
@@ -55,7 +58,7 @@ export const AbsensiManualPage: React.FC<AbsensiManualPageProps> = ({ settings }
   const loadRecentAttendances = useCallback(async () => {
     setLoadingRecent(true);
     try {
-      const res = await fetch('/api/attendance/stats/today');
+      const res = await staffFetch('/api/attendance/stats/today');
       const data = await res.json();
       if (data.success && Array.isArray(data.recentAttendances)) {
         setRecentAttendances(data.recentAttendances);
@@ -68,17 +71,26 @@ export const AbsensiManualPage: React.FC<AbsensiManualPageProps> = ({ settings }
   }, []);
 
   useEffect(() => {
+    if (scopedClass) {
+      setManualClassFilter(scopedClass);
+    }
+  }, [scopedClass]);
+
+  useEffect(() => {
     loadAllStudents();
     loadRecentAttendances();
   }, [loadAllStudents, loadRecentAttendances]);
 
-  const classOptions = [
-    'Semua Kelas',
-    ...Array.from(new Set(allStudents.map((s) => s.class_name).filter(Boolean))).sort(),
-  ];
+  const classOptions = scopedClass
+    ? [scopedClass]
+    : [
+        'Semua Kelas',
+        ...Array.from(new Set(allStudents.map((s) => s.class_name).filter(Boolean))).sort(),
+      ];
 
   const filteredStudents = allStudents.filter((s) => {
-    if (manualClassFilter !== 'Semua Kelas' && s.class_name !== manualClassFilter) {
+    const activeClassFilter = scopedClass || manualClassFilter;
+    if (activeClassFilter !== 'Semua Kelas' && s.class_name !== activeClassFilter) {
       return false;
     }
     if (manualSearch.trim()) {
@@ -121,16 +133,17 @@ export const AbsensiManualPage: React.FC<AbsensiManualPageProps> = ({ settings }
       return;
     }
 
+    const recorderLabel = scopedClass ? `Wali Kelas ${scopedClass}` : 'Admin';
     const defaultNote =
       manualStatus === 'Izin'
-        ? 'Izin (dicatat manual oleh Admin)'
+        ? `Izin (dicatat manual oleh ${recorderLabel})`
         : manualStatus === 'Sakit'
-        ? 'Sakit (dicatat manual oleh Admin)'
-        : 'Presensi manual oleh Admin';
+        ? `Sakit (dicatat manual oleh ${recorderLabel})`
+        : `Presensi manual oleh ${recorderLabel}`;
 
     setManualSubmitting(true);
     try {
-      const res = await fetch('/api/attendance', {
+      const res = await staffFetch('/api/attendance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -257,9 +270,10 @@ export const AbsensiManualPage: React.FC<AbsensiManualPageProps> = ({ settings }
                 </div>
 
                 <select
-                  value={manualClassFilter}
+                  value={scopedClass || manualClassFilter}
+                  disabled={Boolean(scopedClass)}
                   onChange={(e) => setManualClassFilter(e.target.value)}
-                  className="w-full px-3 py-2 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                  className="w-full px-3 py-2 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 disabled:opacity-80 disabled:cursor-not-allowed"
                 >
                   {classOptions.map((cls) => (
                     <option key={cls} value={cls}>

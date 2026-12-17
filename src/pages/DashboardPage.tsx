@@ -21,19 +21,24 @@ import {
   Legend,
   CartesianGrid
 } from 'recharts';
-import { DashboardStats, AttendanceRecord, AttendanceTrendDay } from '../types/index.ts';
+import { DashboardStats, AttendanceRecord, AttendanceTrendDay, User } from '../types/index.ts';
 import { formatIndonesianShortDate } from '../utils/holidays.ts';
 import { getWIBDateString } from '../utils/timezone.ts';
+import { staffFetch } from '../utils/staffApi.ts';
 
 interface DashboardPageProps {
   onGoToAbsensi: () => void;
   onGoToRekap: () => void;
+  user?: User | null;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
   onGoToAbsensi,
   onGoToRekap,
+  user,
 }) => {
+  const isWaliKelas = user?.role === 'walikelas';
+  const assignedClass = user?.assigned_class || '';
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [recentLogs, setRecentLogs] = useState<AttendanceRecord[]>([]);
   const [trends, setTrends] = useState<AttendanceTrendDay[]>([]);
@@ -43,8 +48,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setLoading(true);
     try {
       const [todayRes, trendsRes] = await Promise.all([
-        fetch('/api/attendance/stats/today'),
-        fetch('/api/attendance/stats/trends'),
+        staffFetch('/api/attendance/stats/today'),
+        staffFetch('/api/attendance/stats/trends'),
       ]);
 
       const todayData = await todayRes.json();
@@ -74,13 +79,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       <div className="p-6 rounded-2xl bg-emerald-900 text-white border border-emerald-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-            Panel Administrator
+            {isWaliKelas
+              ? `Panel Wali Kelas · Kelas ${assignedClass}`
+              : 'Panel Administrator'}
           </span>
           <h2 className="text-2xl font-extrabold text-white tracking-tight mt-0.5">
-            Ringkasan Presensi Siswa Hari Ini
+            {isWaliKelas
+              ? `Ringkasan Presensi Kelas ${assignedClass} Hari Ini`
+              : 'Ringkasan Presensi Siswa Hari Ini'}
           </h2>
           <p className="text-sm text-emerald-200/90 mt-1 max-w-xl">
-            Pantau kehadiran siswa secara real-time melalui kamera pemindai AI Face Recognition.
+            {isWaliKelas
+              ? `Pantau kehadiran siswa Kelas ${assignedClass} secara real-time melalui kamera pemindai AI Face Recognition.`
+              : 'Pantau kehadiran siswa secara real-time melalui kamera pemindai AI Face Recognition.'}
           </p>
         </div>
 
@@ -141,7 +152,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <p className="text-2xl font-extrabold text-slate-800 font-mono tabular-nums">
             {stats ? stats.total_students : '-'}
           </p>
-          <p className="text-xs text-slate-400 mt-1">Terdaftar di sistem</p>
+          <p className="text-xs text-slate-400 mt-1">
+            {isWaliKelas && assignedClass ? `Terdaftar di Kelas ${assignedClass}` : 'Terdaftar di sistem'}
+          </p>
         </div>
 
         {/* Hadir Hari Ini */}

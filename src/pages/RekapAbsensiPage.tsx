@@ -16,17 +16,20 @@ import {
   HeartPulse,
   CalendarOff,
 } from 'lucide-react';
-import { AttendanceRecord, SystemSettings } from '../types/index.ts';
+import { AttendanceRecord, SystemSettings, User } from '../types/index.ts';
 import { exportToExcel, exportToPDF } from '../utils/exportReports.ts';
+import { staffFetch } from '../utils/staffApi.ts';
 import { showSuccess, showError, showTypedDeleteConfirm } from '../utils/sweetalert.ts';
 import { getWIBDateString } from '../utils/timezone.ts';
 import { getHolidayInfoForDate, formatIndonesianShortDate } from '../utils/holidays.ts';
 
 interface RekapAbsensiPageProps {
   settings: SystemSettings;
+  user?: User | null;
 }
 
-export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) => {
+export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings, user }) => {
+  const scopedClass = user?.role === 'walikelas' ? (user.assigned_class || '') : '';
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -36,7 +39,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedClass, setSelectedClass] = useState<string>('Semua Kelas');
+  const [selectedClass, setSelectedClass] = useState<string>(scopedClass || 'Semua Kelas');
   const [selectedStatus, setSelectedStatus] = useState<string>('Semua Status');
 
   // Total student count for computing "Total Tidak Hadir"
@@ -62,8 +65,9 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
         if (endDate) params.append('endDate', endDate);
       }
 
-      if (selectedClass && selectedClass !== 'Semua Kelas') {
-        params.append('class_name', selectedClass);
+      const effectiveClass = scopedClass || selectedClass;
+      if (effectiveClass && effectiveClass !== 'Semua Kelas') {
+        params.append('class_name', effectiveClass);
       }
 
       if (selectedStatus && selectedStatus !== 'Semua Status') {
@@ -74,7 +78,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
         params.append('q', searchQuery);
       }
 
-      const res = await fetch(`/api/attendance?${params.toString()}`);
+      const res = await staffFetch(`/api/attendance?${params.toString()}`);
       const data = await res.json();
       if (data.success) {
         setRecords(data.attendances || []);
@@ -82,14 +86,16 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
       }
 
       // Also get total student count
-      const studRes = await fetch('/api/students');
+      const studRes = await staffFetch('/api/students');
       const studData = await studRes.json();
       if (studData.success && Array.isArray(studData.students)) {
         if (Array.isArray(studData.classes)) {
           setAvailableClasses(studData.classes);
         }
-        if (selectedClass && selectedClass !== 'Semua Kelas') {
-          setTotalStudentsCount(studData.students.filter((s: { class_name: string }) => s.class_name === selectedClass).length);
+        if (effectiveClass && effectiveClass !== 'Semua Kelas') {
+          setTotalStudentsCount(
+            studData.students.filter((s: { class_name: string }) => s.class_name === effectiveClass).length
+          );
         } else {
           setTotalStudentsCount(studData.students.length);
         }
@@ -102,8 +108,14 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
   };
 
   useEffect(() => {
+    if (scopedClass) {
+      setSelectedClass(scopedClass);
+    }
+  }, [scopedClass]);
+
+  useEffect(() => {
     fetchRecords();
-  }, [filterMode, singleDate, startDate, endDate, selectedClass, selectedStatus, searchQuery]);
+  }, [filterMode, singleDate, startDate, endDate, selectedClass, selectedStatus, searchQuery, scopedClass]);
 
   // Reset filters
   const handleResetFilters = () => {
@@ -112,7 +124,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
     setStartDate('');
     setEndDate('');
     setSearchQuery('');
-    setSelectedClass('Semua Kelas');
+    setSelectedClass(scopedClass || 'Semua Kelas');
     setSelectedStatus('Semua Status');
   };
 
@@ -174,7 +186,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
     if (!confirmedPhrase) return;
 
     try {
-      const res = await fetch(`/api/attendance/${record.id}`, {
+      const res = await staffFetch(`/api/attendance/${record.id}`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ confirmation: confirmedPhrase }),
@@ -219,8 +231,9 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
           if (startDate) payload.startDate = startDate;
           if (endDate) payload.endDate = endDate;
         }
-        if (selectedClass && selectedClass !== 'Semua Kelas') {
-          payload.class_name = selectedClass;
+        const effectiveClass = scopedClass || selectedClass;
+        if (effectiveClass && effectiveClass !== 'Semua Kelas') {
+          payload.class_name = effectiveClass;
         }
         if (selectedStatus && selectedStatus !== 'Semua Status') {
           payload.status = selectedStatus;
@@ -230,7 +243,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
         }
       }
 
-      const res = await fetch('/api/attendance', {
+      const res = await staffFetch('/api/attendance', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -252,7 +265,7 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
     }
   };
 
-  const classOptions = ['Semua Kelas', ...availableClasses];
+  const classOptions = scopedClass ? [scopedClass] : ['Semua Kelas', ...availableClasses];
   const statusOptions = ['Semua Status', 'Hadir', 'Terlambat', 'Izin', 'Sakit'];
   const selectedHolidayInfo =
     filterMode === 'single' && singleDate
@@ -296,7 +309,11 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
             type="button"
             onClick={() => {
               setBulkDeleteMode(
-                selectedIds.length > 0 ? 'selected' : records.length > 0 ? 'filtered' : 'all'
+                selectedIds.length > 0
+                  ? 'selected'
+                  : scopedClass || records.length > 0
+                  ? 'filtered'
+                  : 'all'
               );
               setBulkConfirmText('');
               setIsBulkDeleteModalOpen(true);
@@ -487,9 +504,10 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
           <div className="flex items-center gap-2">
             <Filter className="w-4 h-4 text-slate-400 shrink-0" />
             <select
-              value={selectedClass}
+              value={scopedClass || selectedClass}
+              disabled={Boolean(scopedClass)}
               onChange={(e) => setSelectedClass(e.target.value)}
-              className="w-full px-3 py-2 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+              className="w-full px-3 py-2 text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none disabled:opacity-80 disabled:cursor-not-allowed"
             >
               {classOptions.map((c) => (
                 <option key={c} value={c}>
@@ -741,29 +759,31 @@ export const RekapAbsensiPage: React.FC<RekapAbsensiPageProps> = ({ settings }) 
                   </div>
                 </label>
 
-                <label
-                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
-                    bulkDeleteMode === 'all'
-                      ? 'bg-rose-50/70 border-rose-300'
-                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="bulkDeleteMode"
-                    checked={bulkDeleteMode === 'all'}
-                    onChange={() => setBulkDeleteMode('all')}
-                    className="mt-0.5 text-rose-600 focus:ring-rose-500"
-                  />
-                  <div className="text-xs">
-                    <span className="font-bold text-rose-800 block">
-                      Hapus Seluruh Data Absensi di Database
-                    </span>
-                    <span className="text-slate-500">
-                      Mengosongkan seluruh riwayat presensi dari semua tanggal &amp; kelas (biodata siswa tetap aman).
-                    </span>
-                  </div>
-                </label>
+                {!scopedClass && (
+                  <label
+                    className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                      bulkDeleteMode === 'all'
+                        ? 'bg-rose-50/70 border-rose-300'
+                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="bulkDeleteMode"
+                      checked={bulkDeleteMode === 'all'}
+                      onChange={() => setBulkDeleteMode('all')}
+                      className="mt-0.5 text-rose-600 focus:ring-rose-500"
+                    />
+                    <div className="text-xs">
+                      <span className="font-bold text-rose-800 block">
+                        Hapus Seluruh Data Absensi di Database
+                      </span>
+                      <span className="text-slate-500">
+                        Mengosongkan seluruh riwayat presensi dari semua tanggal &amp; kelas (biodata siswa tetap aman).
+                      </span>
+                    </div>
+                  </label>
+                )}
               </div>
 
               <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2">

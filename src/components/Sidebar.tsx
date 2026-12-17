@@ -5,12 +5,21 @@ import {
   ClipboardPenLine,
   Users,
   UserCog,
+  GraduationCap,
   CalendarCheck,
   School,
   X,
 } from 'lucide-react';
+import { User } from '../types/index.ts';
 
-export type NavTab = 'dashboard' | 'absensi' | 'absensi-manual' | 'siswa' | 'akun-siswa' | 'rekap';
+export type NavTab =
+  | 'dashboard'
+  | 'absensi'
+  | 'absensi-manual'
+  | 'siswa'
+  | 'akun-siswa'
+  | 'wali-kelas'
+  | 'rekap';
 
 interface SidebarProps {
   activeTab: NavTab;
@@ -18,6 +27,7 @@ interface SidebarProps {
   isOpen: boolean;
   onClose: () => void;
   isCollapsed?: boolean;
+  user?: User | null;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -26,6 +36,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpen,
   onClose,
   isCollapsed = false,
+  user,
 }) => {
   const navItems = [
     {
@@ -59,6 +70,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: UserCog,
       description: 'Buat & Kelola Akun Login',
     },
+    ...(user?.role === 'admin'
+      ? [
+          {
+            id: 'wali-kelas' as NavTab,
+            label: 'Akun Wali Kelas',
+            icon: GraduationCap,
+            description: 'Kelola Wali Kelas Per Kelas',
+          },
+        ]
+      : []),
     {
       id: 'rekap' as NavTab,
       label: 'Rekap Absensi',
@@ -117,6 +138,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         {/* Nav Items List */}
         <nav className={`p-3 sm:p-4 space-y-1.5 mt-1 flex-1 overflow-y-auto ${isCollapsed ? 'lg:px-2.5' : ''}`}>
+          {user?.role === 'walikelas' && user.assigned_class && (
+            <div
+              className={`mx-1 mb-3 px-3 py-2 rounded-xl bg-emerald-900/90 border border-emerald-800 ${
+                isCollapsed ? 'lg:hidden' : ''
+              }`}
+            >
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/80">
+                Wali Kelas Binaan
+              </p>
+              <p className="text-xs font-bold text-white truncate mt-0.5">
+                Kelas {user.assigned_class}
+              </p>
+            </div>
+          )}
+
           <p
             className={`px-3 text-[11px] font-semibold tracking-wider uppercase text-emerald-400/70 mb-2 ${
               isCollapsed ? 'lg:hidden' : ''

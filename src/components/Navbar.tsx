@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { LeaveNotificationItem, SystemSettings, User } from '../types/index.ts';
 import { getWIBTimeString, getWIBDisplayDate } from '../utils/timezone.ts';
+import { staffFetch } from '../utils/staffApi.ts';
 import { showConfirm, showError, showQuickSuccess, showSuccess } from '../utils/sweetalert.ts';
 
 const READ_LEAVE_NOTIFS_STORAGE_KEY = 'presensi_admin_read_leave_ids';
@@ -104,10 +105,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   }, []);
 
   useEffect(() => {
+    if (!user) return;
     const fetchLeaveNotifications = async (showSpinner = false) => {
       if (showSpinner) setNotifLoading(true);
       try {
-        const res = await fetch('/api/notifications/leave?limit=20');
+        const res = await staffFetch('/api/notifications/leave?limit=20');
         const data = await res.json();
         if (res.ok && data.success && Array.isArray(data.notifications)) {
           setNotifications(data.notifications);
@@ -128,7 +130,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       clearInterval(pollTimer);
       window.removeEventListener('focus', handleFocus);
     };
-  }, []);
+  }, [user]);
 
   useEffect(() => {
     const handleOutsideClick = (event: MouseEvent) => {
@@ -176,7 +178,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     setNotifMenuOpen((prev) => {
       const next = !prev;
       if (next) {
-        fetch('/api/notifications/leave?limit=20')
+        staffFetch('/api/notifications/leave?limit=20')
           .then((res) => res.json())
           .then((data) => {
             if (data.success && Array.isArray(data.notifications)) {
@@ -214,6 +216,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     }
   };
 
+  const isWaliKelas = user?.role === 'walikelas';
+  const roleLabel = isWaliKelas
+    ? `Wali Kelas${user?.assigned_class ? ` · ${user.assigned_class}` : ''}`
+    : 'Administrator';
   const displayName = user?.name || 'Administrator Sekolah';
   const initials =
     displayName
@@ -221,13 +227,15 @@ export const Navbar: React.FC<NavbarProps> = ({
       .filter(Boolean)
       .slice(0, 2)
       .map((p) => p[0]?.toUpperCase() || '')
-      .join('') || 'AD';
+      .join('') || (isWaliKelas ? 'WK' : 'AD');
 
   const handleLogoutClick = async () => {
     setProfileMenuOpen(false);
     const confirmed = await showConfirm(
       'Konfirmasi Logout',
-      'Apakah Anda yakin ingin keluar dari sesi Admin?',
+      isWaliKelas
+        ? 'Apakah Anda yakin ingin keluar dari sesi Wali Kelas?'
+        : 'Apakah Anda yakin ingin keluar dari sesi Admin?',
       'Ya, Keluar',
       'Batal'
     );
@@ -265,7 +273,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
     setSavingPassword(true);
     try {
-      const res = await fetch('/api/auth/password', {
+      const res = await staffFetch('/api/auth/password', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -562,8 +570,8 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <p className="text-xs font-semibold text-slate-800 leading-tight max-w-[130px] truncate">
                   {displayName}
                 </p>
-                <p className="text-[11px] text-slate-500 leading-tight">
-                  Administrator
+                <p className="text-[11px] text-slate-500 leading-tight max-w-[130px] truncate">
+                  {roleLabel}
                 </p>
               </div>
               <ChevronDown
@@ -581,7 +589,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <div className="px-4 py-2.5 border-b border-slate-100">
                   <p className="text-xs font-bold text-slate-900 truncate">{displayName}</p>
                   <p className="text-[11px] text-slate-500 truncate mt-0.5 font-mono">
-                    @{user?.username || 'admin'} · {user?.role === 'admin' ? 'Administrator' : user?.role || 'Administrator'}
+                    @{user?.username || 'admin'} · {roleLabel}
                   </p>
                 </div>
 
@@ -596,18 +604,20 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>Info Profil &amp; Ganti Password</span>
                   </button>
 
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setProfileMenuOpen(false);
-                      onOpenSettings();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-emerald-700 transition-colors cursor-pointer"
-                  >
-                    <ShieldCheck className="w-4 h-4 text-slate-400" />
-                    <span>Pengaturan &amp; Backup</span>
-                  </button>
+                  {user?.role === 'admin' && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setProfileMenuOpen(false);
+                        onOpenSettings();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-emerald-700 transition-colors cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4 text-slate-400" />
+                      <span>Pengaturan &amp; Backup</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -655,14 +665,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                     Username: @{user?.username || 'admin'}
                   </p>
                   <p className="text-[11px] font-semibold text-emerald-700 mt-0.5">
-                    Peran: Administrator Sekolah
+                    Peran: {isWaliKelas ? `Wali Kelas (${user?.assigned_class || '-'})` : 'Administrator Sekolah'}
                   </p>
                 </div>
               </div>
 
               <form onSubmit={handlePasswordSubmit} className="space-y-3.5">
                 <p className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                  Ubah Password Admin
+                  Ubah Password Akun
                 </p>
 
                 <div>

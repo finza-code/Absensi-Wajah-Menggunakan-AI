@@ -10,7 +10,7 @@ import {
   checkDateHoliday,
 } from './holidayUtils.js';
 
-const DEFAULT_STUDENT_PASSWORD = 'absensipintar123';
+const DEFAULT_STUDENT_PASSWORD = '12345678';
 
 export interface StoreResult<T = Record<string, unknown>> {
   statusCode: number;
@@ -108,85 +108,295 @@ async function insertInBatches(
   }
 }
 
+export interface StaffUserInfo {
+  id: number;
+  username: string;
+  name: string;
+  role: 'admin' | 'walikelas';
+  assigned_class: string | null;
+  is_active: number;
+}
+
+function isMissingUserColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  return (
+    err.code === '42703' ||
+    err.code === 'PGRST204' ||
+    Boolean(err.message && (err.message.includes('assigned_class') || err.message.includes('is_active')))
+  );
+}
+
+function escapeIlikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
+function isExactCaseInsensitiveMatch(a: string | null | undefined, b: string): boolean {
+  return String(a || '').trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+interface StaffCandidateRow {
+  id: number;
+  username: string;
+  password_hash: string;
+  name: string;
+  role: string;
+  assigned_class?: string | null;
+  is_active?: number;
+}
+
+async function findStaffUsersByIdentifier(
+  cleanId: string
+): Promise<{ rows: StaffCandidateRow[]; errorMessage?: string }> {
+  const escaped = escapeIlikePattern(cleanId);
+
+  const [byUsernameRes, byNameRes] = await Promise.all([
+    supabase
+      .from('users')
+      .select('id, username, password_hash, name, role, assigned_class, is_active')
+      .ilike('username', escaped),
+    supabase
+      .from('users')
+      .select('id, username, password_hash, name, role, assigned_class, is_active')
+      .ilike('name', escaped),
+  ]);
+
+  let combined: StaffCandidateRow[] = [];
+  if (
+    isMissingUserColumnError(byUsernameRes.error) ||
+    isMissingUserColumnError(byNameRes.error)
+  ) {
+    const [legacyUserRes, legacyNameRes] = await Promise.all([
+      supabase
+        .from('users')
+        .select('id, username, password_hash, name, role')
+        .ilike('username', escaped),
+      supabase
+        .from('users')
+        .select('id, username, password_hash, name, role')
+        .ilike('name', escaped),
+    ]);
+    const legacyErr = legacyUserRes.error || legacyNameRes.error;
+    if (legacyErr) {
+      return { rows: [], errorMessage: legacyErr.message };
+    }
+    combined = [
+      ...((legacyUserRes.data || []) as StaffCandidateRow[]),
+      ...((legacyNameRes.data || []) as StaffCandidateRow[]),
+    ];
+  } else {
+    const err = byUsernameRes.error || byNameRes.error;
+    if (err) {
+      return { rows: [], errorMessage: err.message };
+    }
+    combined = [
+      ...((byUsernameRes.data || []) as StaffCandidateRow[]),
+      ...((byNameRes.data || []) as StaffCandidateRow[]),
+    ];
+  }
+
+  const deduped = new Map<number, StaffCandidateRow>();
+  for (const row of combined) {
+    if (
+      isExactCaseInsensitiveMatch(row.username, cleanId) ||
+      isExactCaseInsensitiveMatch(row.name, cleanId)
+    ) {
+      deduped.set(row.id, row);
+    }
+  }
+  return { rows: Array.from(deduped.values()) };
+}
+
+interface StudentAccountCandidateRow {
+  id: number;
+  student_id: number;
+  username: string;
+  password_hash: string;
+  is_active: number;
+}
+
+async function findStudentAccountsByIdentifier(cleanId: string): Promise<{
+  accounts: StudentAccountCandidateRow[];
+  hasStudentWithoutAccount: boolean;
+}> {
+  const escaped = escapeIlikePattern(cleanId);
+
+  const [byUsernameRes, studentsByNisRes, studentsByNameRes] = await Promise.all([
+    supabase
+      .from('student_accounts')
+      .select('id, student_id, username, password_hash, is_active')
+      .ilike('username', escaped),
+    supabase.from('students').select('id, nis, name').ilike('nis', escaped),
+    supabase.from('students').select('id, nis, name').ilike('name', escaped),
+  ]);
+
+  const matchedStudentIds = new Set<number>();
+  for (const s of (studentsByNisRes.data || []) as Array<{ id: number; nis: string; name: string }>) {
+    if (isExactCaseInsensitiveMatch(s.nis, cleanId)) {
+      matchedStudentIds.add(s.id);
+    }
+  }
+  for (const s of (studentsByNameRes.data || []) as Array<{ id: number; nis: string; name: string }>) {
+    if (isExactCaseInsensitiveMatch(s.name, cleanId)) {
+      matchedStudentIds.add(s.id);
+    }
+  }
+
+  const accountMap = new Map<number, StudentAccountCandidateRow>();
+  for (const acc of (byUsernameRes.data || []) as StudentAccountCandidateRow[]) {
+    if (isExactCaseInsensitiveMatch(acc.username, cleanId)) {
+      accountMap.set(acc.id, acc);
+    }
+  }
+
+  if (matchedStudentIds.size > 0) {
+    const { data: accountsByStudentId } = await supabase
+      .from('student_accounts')
+      .select('id, student_id, username, password_hash, is_active')
+      .in('student_id', Array.from(matchedStudentIds));
+
+    for (const acc of (accountsByStudentId || []) as StudentAccountCandidateRow[]) {
+      accountMap.set(acc.id, acc);
+    }
+  }
+
+  const accounts = Array.from(accountMap.values());
+  return {
+    accounts,
+    hasStudentWithoutAccount: matchedStudentIds.size > 0 && accounts.length === 0,
+  };
+}
+
 // ==========================================
-// 1. ADMIN AUTH
+// 1. STAFF AUTH & WALI KELAS MANAGEMENT
 // ==========================================
+export async function supabaseGetStaffUserById(userId: number): Promise<StaffUserInfo | null> {
+  const { data, error } = await supabase
+    .from('users')
+    .select('id, username, name, role, assigned_class, is_active')
+    .eq('id', userId)
+    .maybeSingle();
+
+  if (error && isMissingUserColumnError(error)) {
+    const { data: legacyData } = await supabase
+      .from('users')
+      .select('id, username, name, role')
+      .eq('id', userId)
+      .maybeSingle();
+    if (!legacyData) return null;
+    return {
+      id: legacyData.id,
+      username: legacyData.username,
+      name: legacyData.name,
+      role: legacyData.role === 'walikelas' ? 'walikelas' : 'admin',
+      assigned_class: null,
+      is_active: 1,
+    };
+  }
+
+  if (error || !data) return null;
+  return {
+    id: data.id,
+    username: data.username,
+    name: data.name,
+    role: data.role === 'walikelas' ? 'walikelas' : 'admin',
+    assigned_class: data.assigned_class ?? null,
+    is_active: typeof data.is_active === 'number' ? data.is_active : 1,
+  };
+}
+
 export async function supabaseAuthLogin(
   username: string,
-  password: string
+  password: string,
+  createStaffToken?: (user: StaffUserInfo) => string
 ): Promise<StoreResult> {
-  if (!username || !password) {
+  const cleanIdentifier = String(username || '').trim();
+  if (!cleanIdentifier || !password) {
     return {
       statusCode: 400,
       body: { success: false, message: 'Username dan password wajib diisi.' },
     };
   }
 
-  const { data: user, error } = await supabase
-    .from('users')
-    .select('id, username, password_hash, name, role')
-    .eq('username', username)
-    .maybeSingle();
-
-  if (error) {
+  const { rows: candidateUsers, errorMessage } = await findStaffUsersByIdentifier(cleanIdentifier);
+  if (errorMessage) {
     return {
       statusCode: 500,
-      body: { success: false, message: `Gagal memeriksa akun admin: ${error.message}` },
+      body: { success: false, message: `Gagal memeriksa akun: ${errorMessage}` },
     };
   }
 
-  if (!user) {
+  const matchedUsers = candidateUsers.filter((u) => bcrypt.compareSync(password, u.password_hash));
+
+  if (matchedUsers.length > 1) {
+    return {
+      statusCode: 409,
+      body: {
+        success: false,
+        message:
+          'Ditemukan lebih dari satu akun dengan nama lengkap tersebut. Gunakan Username untuk login.',
+      },
+    };
+  }
+
+  const userRow = matchedUsers[0];
+  if (!userRow) {
     return {
       statusCode: 401,
       body: { success: false, message: 'Username atau password salah.' },
     };
   }
 
-  const isMatch = bcrypt.compareSync(password, user.password_hash);
-  if (!isMatch) {
+  if (userRow.is_active === 0) {
     return {
-      statusCode: 401,
-      body: { success: false, message: 'Username atau password salah.' },
+      statusCode: 403,
+      body: {
+        success: false,
+        message: 'Akun Anda sedang dinonaktifkan oleh Administrator Sekolah.',
+      },
     };
   }
+
+  const normalizedRole: 'admin' | 'walikelas' =
+    userRow.role === 'walikelas' ? 'walikelas' : 'admin';
+  const assignedClass = userRow.assigned_class ? String(userRow.assigned_class).trim() : null;
+
+  if (normalizedRole === 'walikelas' && !assignedClass) {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: 'Akun Wali Kelas belum memiliki kelas binaan. Hubungi Administrator.',
+      },
+    };
+  }
+
+  const safeUser: StaffUserInfo = {
+    id: userRow.id,
+    username: userRow.username,
+    name: userRow.name,
+    role: normalizedRole,
+    assigned_class: assignedClass,
+    is_active: typeof userRow.is_active === 'number' ? userRow.is_active : 1,
+  };
+
+  const token = createStaffToken ? createStaffToken(safeUser) : undefined;
 
   return {
     statusCode: 200,
     body: {
       success: true,
-      message: 'Login berhasil! Selamat datang Admin.',
-      user: {
-        id: user.id,
-        username: user.username,
-        name: user.name,
-        role: user.role,
-      },
+      message:
+        normalizedRole === 'walikelas'
+          ? `Login berhasil! Selamat datang, Wali Kelas ${assignedClass}.`
+          : 'Login berhasil! Selamat datang Admin.',
+      token,
+      user: safeUser,
     },
   };
 }
 
-export async function supabaseAuthMe(): Promise<StoreResult> {
-  const { data: user, error } = await supabase
-    .from('users')
-    .select('id, username, name, role')
-    .limit(1)
-    .maybeSingle();
-
-  if (error) {
-    return {
-      statusCode: 500,
-      body: { success: false, message: error.message },
-    };
-  }
-
-  return {
-    statusCode: 200,
-    body: { success: true, user: user || null },
-  };
-}
-
 export async function supabaseChangeAdminPassword(
-  username: string,
+  userId: number,
   currentPassword: string,
   newPassword: string
 ): Promise<StoreResult> {
@@ -204,19 +414,17 @@ export async function supabaseChangeAdminPassword(
     };
   }
 
-  let query = supabase.from('users').select('id, username, password_hash');
-  if (username.trim()) {
-    query = query.ilike('username', username.trim());
-  } else {
-    query = query.limit(1);
-  }
-  const { data: user, error: fetchErr } = await query.maybeSingle();
+  const { data: user, error: fetchErr } = await supabase
+    .from('users')
+    .select('id, username, password_hash')
+    .eq('id', userId)
+    .maybeSingle();
 
   if (fetchErr) {
     return { statusCode: 500, body: { success: false, message: fetchErr.message } };
   }
   if (!user) {
-    return { statusCode: 404, body: { success: false, message: 'Akun admin tidak ditemukan.' } };
+    return { statusCode: 404, body: { success: false, message: 'Akun pengguna tidak ditemukan.' } };
   }
 
   if (!bcrypt.compareSync(currentPassword, user.password_hash)) {
@@ -235,7 +443,301 @@ export async function supabaseChangeAdminPassword(
 
   return {
     statusCode: 200,
-    body: { success: true, message: 'Password admin berhasil diperbarui.' },
+    body: { success: true, message: 'Password akun berhasil diperbarui.' },
+  };
+}
+
+export async function supabaseListWaliKelas(params: {
+  q?: string;
+  status?: string;
+}): Promise<StoreResult> {
+  const { data: waliRows, error } = await supabase
+    .from('users')
+    .select('id, username, name, role, assigned_class, is_active, created_at')
+    .eq('role', 'walikelas')
+    .order('assigned_class', { ascending: true })
+    .order('name', { ascending: true });
+
+  if (error) {
+    if (isMissingUserColumnError(error)) {
+      return {
+        statusCode: 400,
+        body: {
+          success: false,
+          message:
+            'Kolom assigned_class / is_active belum ada pada tabel users di Supabase. Jalankan query migrasi SQL terlebih dahulu.',
+        },
+      };
+    }
+    return { statusCode: 500, body: { success: false, message: error.message } };
+  }
+
+  const studentRows = await fetchAllRows<{ class_name: string }>('students', 'class_name');
+  const classCountMap = new Map<string, number>();
+  for (const s of studentRows) {
+    if (s.class_name) {
+      classCountMap.set(s.class_name, (classCountMap.get(s.class_name) || 0) + 1);
+    }
+  }
+
+  const availableClasses = Array.from(classCountMap.keys()).sort((a, b) => a.localeCompare(b));
+
+  const allAccounts = (waliRows || []).map((row) => ({
+    id: row.id as number,
+    username: String(row.username || ''),
+    name: String(row.name || ''),
+    role: 'walikelas' as const,
+    assigned_class: String(row.assigned_class || ''),
+    is_active: typeof row.is_active === 'number' ? row.is_active : 1,
+    created_at: row.created_at as string | undefined,
+    student_count: classCountMap.get(String(row.assigned_class || '')) || 0,
+  }));
+
+  const summary = {
+    total: allAccounts.length,
+    active: allAccounts.filter((a) => a.is_active === 1).length,
+    inactive: allAccounts.filter((a) => a.is_active === 0).length,
+    covered_classes: new Set(
+      allAccounts.filter((a) => a.is_active === 1 && a.assigned_class).map((a) => a.assigned_class)
+    ).size,
+  };
+
+  const qNeedle = String(params.q || '').trim().toLowerCase();
+  const statusFilter = String(params.status || '').trim();
+
+  const accounts = allAccounts.filter((acc) => {
+    if (statusFilter === 'Aktif' && acc.is_active !== 1) return false;
+    if (statusFilter === 'Nonaktif' && acc.is_active !== 0) return false;
+    if (qNeedle) {
+      const mName = acc.name.toLowerCase().includes(qNeedle);
+      const mUser = acc.username.toLowerCase().includes(qNeedle);
+      const mClass = acc.assigned_class.toLowerCase().includes(qNeedle);
+      if (!mName && !mUser && !mClass) return false;
+    }
+    return true;
+  });
+
+  return {
+    statusCode: 200,
+    body: {
+      success: true,
+      accounts,
+      summary,
+      classes: availableClasses,
+    },
+  };
+}
+
+export async function supabaseCreateWaliKelas(body: Record<string, unknown>): Promise<StoreResult> {
+  const cleanName = String(body.name || '').trim();
+  const cleanUsername = String(body.username || '').trim();
+  const cleanClass = String(body.assigned_class || '').trim();
+  const rawPassword = typeof body.password === 'string' ? body.password.trim() : '';
+  const isActive = body.is_active === false || body.is_active === 0 ? 0 : 1;
+
+  if (!cleanName || !cleanUsername || !cleanClass || !rawPassword) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: 'Nama Lengkap, Username Login, Kelas Binaan, dan Password wajib diisi.',
+      },
+    };
+  }
+  if (rawPassword.length < 4) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Password akun Wali Kelas minimal 4 karakter.' },
+    };
+  }
+
+  const [{ data: existingUser }, { data: existingStudentAcc }] = await Promise.all([
+    supabase.from('users').select('id').ilike('username', cleanUsername).maybeSingle(),
+    supabase.from('student_accounts').select('id').ilike('username', cleanUsername).maybeSingle(),
+  ]);
+
+  if (existingUser || existingStudentAcc) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: `Username "${cleanUsername}" sudah digunakan oleh akun lain.`,
+      },
+    };
+  }
+
+  const passwordHash = bcrypt.hashSync(rawPassword, 10);
+  const { data: inserted, error } = await supabase
+    .from('users')
+    .insert({
+      username: cleanUsername,
+      password_hash: passwordHash,
+      name: cleanName,
+      role: 'walikelas',
+      assigned_class: cleanClass,
+      is_active: isActive,
+    })
+    .select('id, username, name, role, assigned_class, is_active, created_at')
+    .single();
+
+  if (error || !inserted) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: isMissingUserColumnError(error)
+          ? 'Kolom assigned_class / is_active belum ditambahkan pada tabel users di Supabase.'
+          : error?.message || 'Gagal membuat akun Wali Kelas.',
+      },
+    };
+  }
+
+  return {
+    statusCode: 201,
+    body: {
+      success: true,
+      message: `Akun Wali Kelas untuk ${cleanName} (Kelas ${cleanClass}) berhasil dibuat.`,
+      account: inserted,
+    },
+  };
+}
+
+export async function supabaseUpdateWaliKelas(
+  rawId: string,
+  body: Record<string, unknown>
+): Promise<StoreResult> {
+  const id = Number(rawId);
+  if (!Number.isFinite(id) || id <= 0) {
+    return { statusCode: 404, body: { success: false, message: 'Akun Wali Kelas tidak ditemukan.' } };
+  }
+
+  const { data: existing, error: fetchErr } = await supabase
+    .from('users')
+    .select('id, username, name, role, assigned_class, is_active')
+    .eq('id', id)
+    .eq('role', 'walikelas')
+    .maybeSingle();
+
+  if (fetchErr) {
+    return { statusCode: 500, body: { success: false, message: fetchErr.message } };
+  }
+  if (!existing) {
+    return { statusCode: 404, body: { success: false, message: 'Akun Wali Kelas tidak ditemukan.' } };
+  }
+
+  const nextName =
+    typeof body.name === 'string' && body.name.trim() ? body.name.trim() : existing.name;
+  const nextUsername =
+    typeof body.username === 'string' && body.username.trim()
+      ? body.username.trim()
+      : existing.username;
+  const nextClass =
+    typeof body.assigned_class === 'string' && body.assigned_class.trim()
+      ? body.assigned_class.trim()
+      : String(existing.assigned_class || '');
+
+  if (!nextName || !nextUsername || !nextClass) {
+    return {
+      statusCode: 400,
+      body: { success: false, message: 'Nama, Username, dan Kelas Binaan tidak boleh kosong.' },
+    };
+  }
+
+  if (nextUsername.toLowerCase() !== existing.username.toLowerCase()) {
+    const [{ data: dupUser }, { data: dupStudent }] = await Promise.all([
+      supabase
+        .from('users')
+        .select('id')
+        .ilike('username', nextUsername)
+        .neq('id', id)
+        .maybeSingle(),
+      supabase.from('student_accounts').select('id').ilike('username', nextUsername).maybeSingle(),
+    ]);
+
+    if (dupUser || dupStudent) {
+      return {
+        statusCode: 400,
+        body: {
+          success: false,
+          message: `Username "${nextUsername}" sudah digunakan oleh akun lain.`,
+        },
+      };
+    }
+  }
+
+  const nextActive =
+    typeof body.is_active === 'boolean'
+      ? body.is_active
+        ? 1
+        : 0
+      : typeof body.is_active === 'number'
+      ? body.is_active
+        ? 1
+        : 0
+      : typeof existing.is_active === 'number'
+      ? existing.is_active
+      : 1;
+
+  const updatePayload: Record<string, unknown> = {
+    name: nextName,
+    username: nextUsername,
+    assigned_class: nextClass,
+    is_active: nextActive,
+  };
+
+  if (typeof body.password === 'string' && body.password.trim().length > 0) {
+    const cleanPass = body.password.trim();
+    if (cleanPass.length < 4) {
+      return {
+        statusCode: 400,
+        body: { success: false, message: 'Password baru minimal 4 karakter.' },
+      };
+    }
+    updatePayload.password_hash = bcrypt.hashSync(cleanPass, 10);
+  }
+
+  const { error: updateErr } = await supabase
+    .from('users')
+    .update(updatePayload)
+    .eq('id', id)
+    .eq('role', 'walikelas');
+
+  if (updateErr) {
+    return { statusCode: 400, body: { success: false, message: updateErr.message } };
+  }
+
+  return {
+    statusCode: 200,
+    body: { success: true, message: `Akun Wali Kelas ${nextName} berhasil diperbarui.` },
+  };
+}
+
+export async function supabaseDeleteWaliKelas(rawId: string): Promise<StoreResult> {
+  const id = Number(rawId);
+  if (!Number.isFinite(id) || id <= 0) {
+    return { statusCode: 404, body: { success: false, message: 'Akun Wali Kelas tidak ditemukan.' } };
+  }
+
+  const { data: deleted, error } = await supabase
+    .from('users')
+    .delete()
+    .eq('id', id)
+    .eq('role', 'walikelas')
+    .select('id, name');
+
+  if (error) {
+    return { statusCode: 500, body: { success: false, message: error.message } };
+  }
+  if (!deleted || deleted.length === 0) {
+    return { statusCode: 404, body: { success: false, message: 'Akun Wali Kelas tidak ditemukan.' } };
+  }
+
+  return {
+    statusCode: 200,
+    body: {
+      success: true,
+      message: `Akun Wali Kelas "${deleted[0].name}" berhasil dihapus.`,
+    },
   };
 }
 
@@ -318,6 +820,7 @@ export async function supabaseUpdateSettings(payload: {
 export async function supabaseListStudents(params: {
   q?: string;
   class_name?: string;
+  scopedClass?: string | null;
 }): Promise<StoreResult> {
   const [students, faceRows, accountRows] = await Promise.all([
     fetchAllRows<StudentRow>(
@@ -354,12 +857,15 @@ export async function supabaseListStudents(params: {
     }
   }
 
-  const classes = Array.from(
-    new Set(students.map((s) => s.class_name).filter((c) => Boolean(c && c.trim())))
-  ).sort((a, b) => a.localeCompare(b));
+  const scoped = params.scopedClass ? String(params.scopedClass).trim() : '';
+  const classes = scoped
+    ? [scoped]
+    : Array.from(
+        new Set(students.map((s) => s.class_name).filter((c) => Boolean(c && c.trim())))
+      ).sort((a, b) => a.localeCompare(b));
 
   const qNeedle = String(params.q || '').trim().toLowerCase();
-  const classFilter = String(params.class_name || '').trim();
+  const classFilter = scoped || String(params.class_name || '').trim();
 
   const enriched = students
     .map((s) => {
@@ -400,7 +906,9 @@ export async function supabaseListStudents(params: {
   };
 }
 
-export async function supabaseGetStudentDescriptors(): Promise<StoreResult> {
+export async function supabaseGetStudentDescriptors(
+  scopedClass?: string | null
+): Promise<StoreResult> {
   const [students, faceRows] = await Promise.all([
     fetchAllRows<{
       id: number;
@@ -412,6 +920,8 @@ export async function supabaseGetStudentDescriptors(): Promise<StoreResult> {
     }>('students', 'id, nis, name, gender, class_name, photo_url'),
     fetchAllRows<{ student_id: number; descriptor: string }>('face_data', 'student_id, descriptor'),
   ]);
+
+  const scoped = scopedClass ? String(scopedClass).trim() : '';
 
   const descriptorMap = new Map<number, number[][]>();
   for (const row of faceRows) {
@@ -437,6 +947,9 @@ export async function supabaseGetStudentDescriptors(): Promise<StoreResult> {
   }> = [];
 
   for (const student of students) {
+    if (scoped && student.class_name !== scoped) {
+      continue;
+    }
     const parsedDescriptors = descriptorMap.get(student.id);
     if (parsedDescriptors && parsedDescriptors.length > 0) {
       descriptorsData.push({
@@ -453,7 +966,10 @@ export async function supabaseGetStudentDescriptors(): Promise<StoreResult> {
   return { statusCode: 200, body: { success: true, data: descriptorsData } };
 }
 
-export async function supabaseGetStudentById(rawId: string): Promise<StoreResult> {
+export async function supabaseGetStudentById(
+  rawId: string,
+  scopedClass?: string | null
+): Promise<StoreResult> {
   const id = Number(rawId);
   if (!Number.isFinite(id)) {
     return { statusCode: 404, body: { success: false, message: 'Data siswa tidak ditemukan.' } };
@@ -486,6 +1002,15 @@ export async function supabaseGetStudentById(rawId: string): Promise<StoreResult
   if (!studentRow) {
     return { statusCode: 404, body: { success: false, message: 'Data siswa tidak ditemukan.' } };
   }
+  if (scopedClass && studentRow.class_name !== scopedClass) {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: `Akses ditolak. Siswa ini berada di kelas ${studentRow.class_name}, bukan kelas binaan Anda (${scopedClass}).`,
+      },
+    };
+  }
 
   return {
     statusCode: 200,
@@ -503,7 +1028,10 @@ export async function supabaseGetStudentById(rawId: string): Promise<StoreResult
   };
 }
 
-export async function supabaseCreateStudent(body: Record<string, unknown>): Promise<StoreResult> {
+export async function supabaseCreateStudent(
+  body: Record<string, unknown>,
+  scopedClass?: string | null
+): Promise<StoreResult> {
   const {
     nis,
     name,
@@ -519,10 +1047,24 @@ export async function supabaseCreateStudent(body: Record<string, unknown>): Prom
     account_is_active = true,
   } = body;
 
-  if (!nis || !name || !gender || !class_name) {
+  const effectiveClass = scopedClass
+    ? String(class_name || scopedClass).trim()
+    : String(class_name || '').trim();
+
+  if (!nis || !name || !gender || !effectiveClass) {
     return {
       statusCode: 400,
       body: { success: false, message: 'NIS, Nama, Jenis Kelamin, dan Kelas wajib diisi.' },
+    };
+  }
+
+  if (scopedClass && effectiveClass !== scopedClass) {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: `Wali Kelas hanya dapat menambahkan siswa untuk kelas binaan (${scopedClass}).`,
+      },
     };
   }
 
@@ -565,18 +1107,17 @@ export async function supabaseCreateStudent(body: Record<string, unknown>): Prom
       };
     }
 
-    const { data: duplicateUser } = await supabase
-      .from('student_accounts')
-      .select('id')
-      .ilike('username', cleanAccountUser)
-      .maybeSingle();
+    const [{ data: duplicateUser }, { data: duplicateStaff }] = await Promise.all([
+      supabase.from('student_accounts').select('id').ilike('username', cleanAccountUser).maybeSingle(),
+      supabase.from('users').select('id').ilike('username', cleanAccountUser).maybeSingle(),
+    ]);
 
-    if (duplicateUser) {
+    if (duplicateUser || duplicateStaff) {
       return {
         statusCode: 400,
         body: {
           success: false,
-          message: `Username "${cleanAccountUser}" sudah digunakan oleh akun siswa lain.`,
+          message: `Username "${cleanAccountUser}" sudah digunakan oleh akun lain.`,
         },
       };
     }
@@ -588,7 +1129,7 @@ export async function supabaseCreateStudent(body: Record<string, unknown>): Prom
       nis: cleanNis,
       name: String(name).trim(),
       gender: gender === 'P' ? 'P' : 'L',
-      class_name: String(class_name).trim(),
+      class_name: effectiveClass,
       photo_url: photo_url ? String(photo_url) : null,
       phone: phone ? String(phone) : null,
       address: address ? String(address) : null,
@@ -647,16 +1188,50 @@ export async function supabaseCreateStudent(body: Record<string, unknown>): Prom
 
 export async function supabaseUpdateStudent(
   rawId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  scopedClass?: string | null
 ): Promise<StoreResult> {
   const id = Number(rawId);
   const { nis, name, gender, class_name, photo_url, phone, address } = body;
 
-  if (!nis || !name || !gender || !class_name) {
+  const effectiveClass = scopedClass
+    ? String(class_name || scopedClass).trim()
+    : String(class_name || '').trim();
+
+  if (!nis || !name || !gender || !effectiveClass) {
     return {
       statusCode: 400,
       body: { success: false, message: 'NIS, Nama, Jenis Kelamin, dan Kelas wajib diisi.' },
     };
+  }
+
+  if (scopedClass) {
+    const { data: targetStudent } = await supabase
+      .from('students')
+      .select('id, class_name')
+      .eq('id', id)
+      .maybeSingle();
+    if (!targetStudent) {
+      return { statusCode: 404, body: { success: false, message: 'Data siswa tidak ditemukan.' } };
+    }
+    if (targetStudent.class_name !== scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: `Akses ditolak. Siswa berada di kelas ${targetStudent.class_name}, bukan kelas binaan Anda (${scopedClass}).`,
+        },
+      };
+    }
+    if (effectiveClass !== scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: `Wali Kelas tidak diperbolehkan memindahkan siswa ke kelas lain (${effectiveClass}).`,
+        },
+      };
+    }
   }
 
   const cleanNis = String(nis).trim();
@@ -680,7 +1255,7 @@ export async function supabaseUpdateStudent(
       nis: cleanNis,
       name: String(name).trim(),
       gender: gender === 'P' ? 'P' : 'L',
-      class_name: String(class_name).trim(),
+      class_name: effectiveClass,
       photo_url: photo_url ? String(photo_url) : null,
       phone: phone ? String(phone) : null,
       address: address ? String(address) : null,
@@ -701,8 +1276,32 @@ export async function supabaseUpdateStudent(
   };
 }
 
-export async function supabaseDeleteStudent(rawId: string): Promise<StoreResult> {
+export async function supabaseDeleteStudent(
+  rawId: string,
+  scopedClass?: string | null
+): Promise<StoreResult> {
   const id = Number(rawId);
+
+  if (scopedClass) {
+    const { data: targetStudent } = await supabase
+      .from('students')
+      .select('id, class_name')
+      .eq('id', id)
+      .maybeSingle();
+    if (!targetStudent) {
+      return { statusCode: 404, body: { success: false, message: 'Data siswa tidak ditemukan.' } };
+    }
+    if (targetStudent.class_name !== scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: `Akses ditolak. Siswa berada di kelas ${targetStudent.class_name}, bukan kelas binaan Anda (${scopedClass}).`,
+        },
+      };
+    }
+  }
+
   const { data: deleted, error } = await supabase
     .from('students')
     .delete()
@@ -730,8 +1329,20 @@ export async function supabaseDeleteStudentsBulk(params: {
   ids?: unknown[];
   q?: string;
   class_name?: string;
+  scopedClass?: string | null;
 }): Promise<StoreResult> {
+  const scopedClass = params.scopedClass || null;
+
   if (params.mode === 'all') {
+    if (scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: 'Wali Kelas tidak diperbolehkan menghapus seluruh data siswa sekolah.',
+        },
+      };
+    }
     const { data: allRows, error: fetchErr } = await supabase.from('students').select('id');
     if (fetchErr) {
       return { statusCode: 500, body: { success: false, message: fetchErr.message } };
@@ -764,10 +1375,31 @@ export async function supabaseDeleteStudentsBulk(params: {
         body: { success: false, message: 'Pilih minimal 1 data siswa yang ingin dihapus.' },
       };
     }
+
+    if (scopedClass) {
+      const { data: selectedRows, error: selErr } = await supabase
+        .from('students')
+        .select('id, class_name')
+        .in('id', targetIds);
+      if (selErr) {
+        return { statusCode: 500, body: { success: false, message: selErr.message } };
+      }
+      const forbidden = (selectedRows || []).some((row) => row.class_name !== scopedClass);
+      if (forbidden) {
+        return {
+          statusCode: 403,
+          body: {
+            success: false,
+            message: `Terdapat siswa dari kelas lain. Wali Kelas hanya dapat menghapus siswa kelas ${scopedClass}.`,
+          },
+        };
+      }
+    }
   } else {
     const listRes = await supabaseListStudents({
       q: params.q,
       class_name: params.class_name,
+      scopedClass,
     });
     const matched = (listRes.body.students as Array<{ id: number }>) || [];
     targetIds = matched.map((s) => s.id);
@@ -797,7 +1429,10 @@ export async function supabaseDeleteStudentsBulk(params: {
   };
 }
 
-export async function supabaseImportStudents(body: Record<string, unknown>): Promise<StoreResult> {
+export async function supabaseImportStudents(
+  body: Record<string, unknown>,
+  scopedClass?: string | null
+): Promise<StoreResult> {
   const { rows, create_accounts = false } = body || {};
 
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -842,7 +1477,8 @@ export async function supabaseImportStudents(body: Record<string, unknown>): Pro
     const rowNumber = index + 1;
     const nis = String(rawRow?.nis ?? '').trim();
     const name = String(rawRow?.name ?? '').trim();
-    const className = String(rawRow?.class_name ?? '').trim();
+    const rawClassName = String(rawRow?.class_name ?? '').trim();
+    const className = scopedClass && !rawClassName ? scopedClass : rawClassName;
     const gender = normalizeGender(rawRow?.gender);
     const phone = String(rawRow?.phone ?? '').trim() || null;
     const address = String(rawRow?.address ?? '').trim() || null;
@@ -856,6 +1492,14 @@ export async function supabaseImportStudents(body: Record<string, unknown>): Pro
       errors.push({
         row: rowNumber,
         reason: `Kolom wajib tidak valid: ${missing.join(', ')}`,
+      });
+      return;
+    }
+
+    if (scopedClass && className !== scopedClass) {
+      errors.push({
+        row: rowNumber,
+        reason: `Kelas "${className}" ditolak. Wali Kelas hanya boleh mengimpor siswa kelas "${scopedClass}".`,
       });
       return;
     }
@@ -890,6 +1534,8 @@ export async function supabaseImportStudents(body: Record<string, unknown>): Pro
         message:
           skippedItems.length > 0
             ? 'Semua data siswa pada file sudah terdaftar atau duplikat.'
+            : errors.length > 0
+            ? errors[0].reason
             : 'Tidak ada baris data siswa yang valid untuk diimpor.',
         imported_count: 0,
         skipped_count: skippedItems.length,
@@ -966,10 +1612,31 @@ export async function supabaseImportStudents(body: Record<string, unknown>): Pro
 
 export async function supabaseSaveFaceSamples(
   rawStudentId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  scopedClass?: string | null
 ): Promise<StoreResult> {
   const studentId = Number(rawStudentId);
   const { descriptors } = body;
+
+  if (scopedClass) {
+    const { data: targetStudent } = await supabase
+      .from('students')
+      .select('id, class_name')
+      .eq('id', studentId)
+      .maybeSingle();
+    if (!targetStudent) {
+      return { statusCode: 404, body: { success: false, message: 'Data siswa tidak ditemukan.' } };
+    }
+    if (targetStudent.class_name !== scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: `Akses ditolak. Siswa berada di kelas ${targetStudent.class_name}, bukan kelas binaan Anda (${scopedClass}).`,
+        },
+      };
+    }
+  }
 
   if (!Array.isArray(descriptors) || descriptors.length === 0) {
     return {
@@ -1019,6 +1686,7 @@ async function queryFilteredAttendances(params: {
   class_name?: string;
   q?: string;
   status?: string;
+  scopedClass?: string | null;
 }) {
   const pageSize = 1000;
   let from = 0;
@@ -1044,6 +1712,10 @@ async function queryFilteredAttendances(params: {
       query = query.eq('status', params.status);
     }
 
+    if (params.scopedClass) {
+      query = query.eq('students.class_name', params.scopedClass);
+    }
+
     const { data, error } = await query;
     if (error) {
       throw new Error(error.message);
@@ -1054,7 +1726,7 @@ async function queryFilteredAttendances(params: {
     from += pageSize;
   }
 
-  const classFilter = String(params.class_name || '').trim();
+  const classFilter = params.scopedClass || String(params.class_name || '').trim();
   const qNeedle = String(params.q || '').trim().toLowerCase();
 
   return rows
@@ -1096,12 +1768,16 @@ export async function supabaseListAttendance(params: {
   class_name?: string;
   q?: string;
   status?: string;
+  scopedClass?: string | null;
 }): Promise<StoreResult> {
   const attendances = await queryFilteredAttendances(params);
   return { statusCode: 200, body: { success: true, attendances } };
 }
 
-export async function supabaseCreateAttendance(body: Record<string, unknown>): Promise<StoreResult> {
+export async function supabaseCreateAttendance(
+  body: Record<string, unknown>,
+  staff?: StaffUserInfo
+): Promise<StoreResult> {
   const { student_id, status: requestedStatus, method = 'face', notes = '', date: requestedDate } =
     body;
 
@@ -1124,6 +1800,20 @@ export async function supabaseCreateAttendance(body: Record<string, unknown>): P
   }
   if (!student) {
     return { statusCode: 404, body: { success: false, message: 'Siswa tidak ditemukan.' } };
+  }
+
+  if (
+    staff?.role === 'walikelas' &&
+    staff.assigned_class &&
+    student.class_name !== staff.assigned_class
+  ) {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: `Akses ditolak. ${student.name} berada di kelas ${student.class_name}, bukan kelas binaan Anda (${staff.assigned_class}).`,
+      },
+    };
   }
 
   const now = new Date();
@@ -1189,15 +1879,17 @@ export async function supabaseCreateAttendance(body: Record<string, unknown>): P
     finalStatus = currentHHMM > cutoff ? 'Terlambat' : 'Hadir';
   }
 
+  const actorLabel =
+    staff?.role === 'walikelas' ? `Wali Kelas (${staff.name})` : 'Admin';
   const cleanMethod: 'face' | 'manual' = method === 'manual' ? 'manual' : 'face';
   const defaultNotes =
     cleanMethod === 'face'
       ? 'Presensi AI Wajah'
       : finalStatus === 'Izin'
-      ? 'Izin (dicatat manual oleh Admin)'
+      ? `Izin (dicatat manual oleh ${actorLabel})`
       : finalStatus === 'Sakit'
-      ? 'Sakit (dicatat manual oleh Admin)'
-      : 'Presensi Manual Admin';
+      ? `Sakit (dicatat manual oleh ${actorLabel})`
+      : `Presensi Manual ${actorLabel}`;
 
   const finalNotes = String(notes || '').trim() || defaultNotes;
 
@@ -1250,8 +1942,34 @@ export async function supabaseCreateAttendance(body: Record<string, unknown>): P
   };
 }
 
-export async function supabaseDeleteAttendanceById(rawId: string): Promise<StoreResult> {
+export async function supabaseDeleteAttendanceById(
+  rawId: string,
+  scopedClass?: string | null
+): Promise<StoreResult> {
   const id = Number(rawId);
+
+  if (scopedClass) {
+    const { data: targetRow } = await supabase
+      .from('attendances')
+      .select('id, students!inner(class_name)')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (!targetRow) {
+      return { statusCode: 404, body: { success: false, message: 'Data absensi tidak ditemukan.' } };
+    }
+    const rowStudent = (targetRow as unknown as { students?: { class_name?: string } | null }).students;
+    if (rowStudent?.class_name !== scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: `Akses ditolak. Wali Kelas hanya dapat menghapus absensi kelas ${scopedClass}.`,
+        },
+      };
+    }
+  }
+
   const { data: deleted, error } = await supabase
     .from('attendances')
     .delete()
@@ -1284,8 +2002,20 @@ export async function supabaseDeleteAttendanceBulk(params: {
   class_name?: string;
   status?: string;
   q?: string;
+  scopedClass?: string | null;
 }): Promise<StoreResult> {
+  const scopedClass = params.scopedClass || null;
+
   if (params.mode === 'all') {
+    if (scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: 'Wali Kelas tidak diperbolehkan menghapus seluruh data absensi sekolah.',
+        },
+      };
+    }
     const { data: allRows, error: fetchErr } = await supabase
       .from('attendances')
       .select('id');
@@ -1320,6 +2050,27 @@ export async function supabaseDeleteAttendanceBulk(params: {
         body: { success: false, message: 'Pilih minimal 1 data absensi yang ingin dihapus.' },
       };
     }
+    if (scopedClass) {
+      const { data: selectedRows, error: selErr } = await supabase
+        .from('attendances')
+        .select('id, students!inner(class_name)')
+        .in('id', ids);
+      if (selErr) {
+        return { statusCode: 500, body: { success: false, message: selErr.message } };
+      }
+      const forbidden = (
+        (selectedRows || []) as unknown as Array<{ students?: { class_name?: string } | null }>
+      ).some((r) => r.students?.class_name !== scopedClass);
+      if (forbidden) {
+        return {
+          statusCode: 403,
+          body: {
+            success: false,
+            message: `Terdapat absensi kelas lain. Wali Kelas hanya dapat menghapus absensi kelas ${scopedClass}.`,
+          },
+        };
+      }
+    }
   } else {
     const matched = await queryFilteredAttendances(params);
     ids = matched.map((m) => m.id);
@@ -1350,16 +2101,24 @@ export async function supabaseDeleteAttendanceBulk(params: {
   };
 }
 
-export async function supabaseGetTodayStats(): Promise<StoreResult> {
+export async function supabaseGetTodayStats(scopedClass?: string | null): Promise<StoreResult> {
   const today = getWIBDateString();
 
+  let studentsQuery = supabase.from('students').select('id', { count: 'exact', head: true });
+  let todayAttQuery = supabase
+    .from('attendances')
+    .select('id, student_id, date, time, status, method, students!inner(name, nis, class_name, photo_url)')
+    .eq('date', today)
+    .order('time', { ascending: false });
+
+  if (scopedClass) {
+    studentsQuery = studentsQuery.eq('class_name', scopedClass);
+    todayAttQuery = todayAttQuery.eq('students.class_name', scopedClass);
+  }
+
   const [studentsCountRes, todayRowsRes, settingsRes] = await Promise.all([
-    supabase.from('students').select('id', { count: 'exact', head: true }),
-    supabase
-      .from('attendances')
-      .select('id, student_id, date, time, status, method, students!inner(name, nis, class_name, photo_url)')
-      .eq('date', today)
-      .order('time', { ascending: false }),
+    studentsQuery,
+    todayAttQuery,
     supabase.from('settings').select('key_name, value'),
   ]);
 
@@ -1428,7 +2187,7 @@ export async function supabaseGetTodayStats(): Promise<StoreResult> {
   };
 }
 
-export async function supabaseGetTrendStats(): Promise<StoreResult> {
+export async function supabaseGetTrendStats(scopedClass?: string | null): Promise<StoreResult> {
   const dayNames = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
   const dayMetas = [];
   for (let i = 6; i >= 0; i--) {
@@ -1442,11 +2201,17 @@ export async function supabaseGetTrendStats(): Promise<StoreResult> {
   const minDate = dayMetas[0].dateStr;
   const maxDate = dayMetas[dayMetas.length - 1].dateStr;
 
-  const { data: rows, error } = await supabase
+  let query = supabase
     .from('attendances')
-    .select('date, status')
+    .select(scopedClass ? 'date, status, students!inner(class_name)' : 'date, status')
     .gte('date', minDate)
     .lte('date', maxDate);
+
+  if (scopedClass) {
+    query = query.eq('students.class_name', scopedClass);
+  }
+
+  const { data: rows, error } = await query;
 
   if (error) {
     return { statusCode: 500, body: { success: false, message: error.message } };
@@ -1456,7 +2221,7 @@ export async function supabaseGetTrendStats(): Promise<StoreResult> {
     string,
     { hadir: number; terlambat: number; izin: number; sakit: number }
   >();
-  for (const row of (rows || []) as { date: string; status: string }[]) {
+  for (const row of (rows || []) as unknown as { date: string; status: string }[]) {
     const entry = statsMap.get(row.date) || { hadir: 0, terlambat: 0, izin: 0, sakit: 0 };
     if (row.status === 'Hadir') entry.hadir += 1;
     else if (row.status === 'Terlambat') entry.terlambat += 1;
@@ -1481,10 +2246,13 @@ export async function supabaseGetTrendStats(): Promise<StoreResult> {
   return { statusCode: 200, body: { success: true, trends } };
 }
 
-export async function supabaseListLeaveNotifications(limit = 20): Promise<StoreResult> {
+export async function supabaseListLeaveNotifications(
+  limit = 20,
+  scopedClass?: string | null
+): Promise<StoreResult> {
   const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 50);
 
-  const { data: rows, error } = await supabase
+  let query = supabase
     .from('attendances')
     .select(
       'id, student_id, date, time, status, method, notes, created_at, students!inner(name, nis, class_name, photo_url)'
@@ -1494,6 +2262,12 @@ export async function supabaseListLeaveNotifications(limit = 20): Promise<StoreR
     .order('date', { ascending: false })
     .order('time', { ascending: false })
     .limit(safeLimit);
+
+  if (scopedClass) {
+    query = query.eq('students.class_name', scopedClass);
+  }
+
+  const { data: rows, error } = await query;
 
   if (error) {
     return { statusCode: 500, body: { success: false, message: error.message } };
@@ -1543,7 +2317,9 @@ export async function supabaseListStudentAccounts(params: {
   q?: string;
   class_name?: string;
   status?: string;
+  scopedClass?: string | null;
 }): Promise<StoreResult> {
+  const scopedClass = params.scopedClass || null;
   const [students, accounts, faceRows] = await Promise.all([
     fetchAllRows<StudentRow>(
       'students',
@@ -1557,6 +2333,10 @@ export async function supabaseListStudentAccounts(params: {
     fetchAllRows<{ student_id: number }>('face_data', 'student_id'),
   ]);
 
+  const scopedStudents = scopedClass
+    ? students.filter((s) => s.class_name === scopedClass)
+    : students;
+
   const faceCountMap = new Map<number, number>();
   for (const row of faceRows) {
     faceCountMap.set(row.student_id, (faceCountMap.get(row.student_id) || 0) + 1);
@@ -1567,7 +2347,7 @@ export async function supabaseListStudentAccounts(params: {
     accMap.set(acc.student_id, acc);
   }
 
-  const allRows = students
+  const allRows = scopedStudents
     .map((s) => {
       const acc = accMap.get(s.id);
       return {
@@ -1602,7 +2382,7 @@ export async function supabaseListStudentAccounts(params: {
   };
 
   const q = String(params.q || '').trim();
-  const className = String(params.class_name || '').trim();
+  const className = scopedClass || String(params.class_name || '').trim();
   const status = String(params.status || '').trim();
 
   const filtered = allRows.filter((row) => {
@@ -1639,7 +2419,8 @@ export async function supabaseListStudentAccounts(params: {
 }
 
 export async function supabaseCreateStudentAccount(
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  scopedClass?: string | null
 ): Promise<StoreResult> {
   const {
     mode = body?.student_id ? 'existing_student' : 'new_student',
@@ -1668,18 +2449,17 @@ export async function supabaseCreateStudentAccount(
     };
   }
 
-  const { data: duplicateUsername } = await supabase
-    .from('student_accounts')
-    .select('id')
-    .ilike('username', cleanUsername)
-    .maybeSingle();
+  const [{ data: duplicateUsername }, { data: duplicateStaff }] = await Promise.all([
+    supabase.from('student_accounts').select('id').ilike('username', cleanUsername).maybeSingle(),
+    supabase.from('users').select('id').ilike('username', cleanUsername).maybeSingle(),
+  ]);
 
-  if (duplicateUsername) {
+  if (duplicateUsername || duplicateStaff) {
     return {
       statusCode: 400,
       body: {
         success: false,
-        message: `Username "${cleanUsername}" sudah digunakan oleh akun siswa lain.`,
+        message: `Username "${cleanUsername}" sudah digunakan oleh akun lain.`,
       },
     };
   }
@@ -1691,12 +2471,22 @@ export async function supabaseCreateStudentAccount(
     const studentIdNum = Number(student_id);
     const { data: student } = await supabase
       .from('students')
-      .select('id, name, nis')
+      .select('id, name, nis, class_name')
       .eq('id', studentIdNum)
       .maybeSingle();
 
     if (!student) {
       return { statusCode: 404, body: { success: false, message: 'Data siswa tidak ditemukan.' } };
+    }
+
+    if (scopedClass && student.class_name !== scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: `Akses ditolak. ${student.name} berada di kelas ${student.class_name}, bukan kelas binaan Anda (${scopedClass}).`,
+        },
+      };
     }
 
     const { data: existingAcc } = await supabase
@@ -1743,13 +2533,25 @@ export async function supabaseCreateStudentAccount(
 
   const cleanNis = String(nis || '').trim();
   const cleanName = String(name || '').trim();
-  const cleanClass = String(class_name || '').trim();
+  const cleanClass = scopedClass
+    ? String(class_name || scopedClass).trim()
+    : String(class_name || '').trim();
   const cleanGender = gender === 'P' ? 'P' : 'L';
 
   if (!cleanNis || !cleanName || !cleanClass) {
     return {
       statusCode: 400,
       body: { success: false, message: 'NIS, Nama Lengkap, dan Kelas siswa wajib diisi.' },
+    };
+  }
+
+  if (scopedClass && cleanClass !== scopedClass) {
+    return {
+      statusCode: 403,
+      body: {
+        success: false,
+        message: `Wali Kelas hanya dapat membuat akun siswa untuk kelas binaan (${scopedClass}).`,
+      },
     };
   }
 
@@ -1820,7 +2622,8 @@ export async function supabaseCreateStudentAccount(
 
 export async function supabaseUpdateStudentAccount(
   rawId: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  scopedClass?: string | null
 ): Promise<StoreResult> {
   const accountId = Number(rawId);
   const { username, password, is_active } = body || {};
@@ -1838,20 +2641,40 @@ export async function supabaseUpdateStudentAccount(
     return { statusCode: 404, body: { success: false, message: 'Akun siswa tidak ditemukan.' } };
   }
 
+  if (scopedClass) {
+    const { data: studentRow } = await supabase
+      .from('students')
+      .select('class_name')
+      .eq('id', existing.student_id)
+      .maybeSingle();
+    if (!studentRow || studentRow.class_name !== scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: `Akses ditolak. Akun siswa ini bukan dari kelas binaan Anda (${scopedClass}).`,
+        },
+      };
+    }
+  }
+
   const nextUsername =
     typeof username === 'string' && username.trim().length > 0
       ? username.trim()
       : existing.username;
 
   if (nextUsername.toLowerCase() !== existing.username.toLowerCase()) {
-    const { data: duplicate } = await supabase
-      .from('student_accounts')
-      .select('id')
-      .ilike('username', nextUsername)
-      .neq('id', accountId)
-      .maybeSingle();
+    const [{ data: duplicate }, { data: duplicateStaff }] = await Promise.all([
+      supabase
+        .from('student_accounts')
+        .select('id')
+        .ilike('username', nextUsername)
+        .neq('id', accountId)
+        .maybeSingle(),
+      supabase.from('users').select('id').ilike('username', nextUsername).maybeSingle(),
+    ]);
 
-    if (duplicate) {
+    if (duplicate || duplicateStaff) {
       return {
         statusCode: 400,
         body: {
@@ -1905,8 +2728,37 @@ export async function supabaseUpdateStudentAccount(
   };
 }
 
-export async function supabaseDeleteStudentAccount(rawId: string): Promise<StoreResult> {
+export async function supabaseDeleteStudentAccount(
+  rawId: string,
+  scopedClass?: string | null
+): Promise<StoreResult> {
   const accountId = Number(rawId);
+
+  if (scopedClass) {
+    const { data: existing } = await supabase
+      .from('student_accounts')
+      .select('id, student_id')
+      .eq('id', accountId)
+      .maybeSingle();
+    if (!existing) {
+      return { statusCode: 404, body: { success: false, message: 'Akun siswa tidak ditemukan.' } };
+    }
+    const { data: studentRow } = await supabase
+      .from('students')
+      .select('class_name')
+      .eq('id', existing.student_id)
+      .maybeSingle();
+    if (!studentRow || studentRow.class_name !== scopedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: `Akses ditolak. Akun siswa ini bukan dari kelas binaan Anda (${scopedClass}).`,
+        },
+      };
+    }
+  }
+
   const { data: deleted, error } = await supabase
     .from('student_accounts')
     .delete()
@@ -1937,67 +2789,58 @@ export async function supabaseStudentLogin(
   password: string,
   createStudentToken: (studentId: number, nis: string) => string
 ): Promise<StoreResult> {
-  if (!identifier || !password) {
+  const cleanId = String(identifier || '').trim();
+  if (!cleanId || !password) {
     return {
       statusCode: 400,
       body: {
         success: false,
-        message: 'Username / NIS dan Password siswa wajib diisi.',
+        message: 'Username dan Password siswa wajib diisi.',
       },
     };
   }
 
-  // Try matching by account username (case-insensitive)
-  let accountMatch: {
-    id: number;
-    student_id: number;
-    username: string;
-    password_hash: string;
-    is_active: number;
-  } | null = null;
+  const { accounts, hasStudentWithoutAccount } = await findStudentAccountsByIdentifier(cleanId);
 
-  const { data: byUsername } = await supabase
-    .from('student_accounts')
-    .select('id, student_id, username, password_hash, is_active')
-    .ilike('username', identifier)
-    .maybeSingle();
-
-  if (byUsername) {
-    accountMatch = byUsername;
-  } else {
-    const { data: studentByNis } = await supabase
-      .from('students')
-      .select('id')
-      .eq('nis', identifier)
-      .maybeSingle();
-
-    if (studentByNis) {
-      const { data: byStudentId } = await supabase
-        .from('student_accounts')
-        .select('id, student_id, username, password_hash, is_active')
-        .eq('student_id', studentByNis.id)
-        .maybeSingle();
-
-      if (byStudentId) {
-        accountMatch = byStudentId;
-      } else {
-        return {
-          statusCode: 401,
-          body: {
-            success: false,
-            message: 'Akun login Anda belum dibuat oleh Admin Sekolah.',
-          },
-        };
-      }
+  if (accounts.length === 0) {
+    if (hasStudentWithoutAccount) {
+      return {
+        statusCode: 401,
+        body: {
+          success: false,
+          message: 'Akun login Anda belum dibuat oleh Admin Sekolah.',
+        },
+      };
     }
+    return {
+      statusCode: 401,
+      body: {
+        success: false,
+        message: 'Username atau Password siswa tidak sesuai.',
+      },
+    };
   }
 
+  const matchedAccounts = accounts.filter((acc) => bcrypt.compareSync(password, acc.password_hash));
+
+  if (matchedAccounts.length > 1) {
+    return {
+      statusCode: 409,
+      body: {
+        success: false,
+        message:
+          'Ditemukan lebih dari satu siswa dengan nama lengkap tersebut. Gunakan Username atau NIS untuk login.',
+      },
+    };
+  }
+
+  const accountMatch = matchedAccounts[0];
   if (!accountMatch) {
     return {
       statusCode: 401,
       body: {
         success: false,
-        message: 'Username / NIS atau Password siswa tidak sesuai.',
+        message: 'Username atau Password siswa tidak sesuai.',
       },
     };
   }
@@ -2008,17 +2851,6 @@ export async function supabaseStudentLogin(
       body: {
         success: false,
         message: 'Akun siswa Anda sedang dinonaktifkan oleh Admin Sekolah.',
-      },
-    };
-  }
-
-  const isMatch = bcrypt.compareSync(password, accountMatch.password_hash);
-  if (!isMatch) {
-    return {
-      statusCode: 401,
-      body: {
-        success: false,
-        message: 'Username / NIS atau Password siswa tidak sesuai.',
       },
     };
   }
@@ -2071,87 +2903,117 @@ export async function supabaseStudentLogin(
 export async function supabaseUnifiedLogin(
   identifier: string,
   password: string,
-  createStudentToken: (studentId: number, nis: string) => string
+  createStudentToken: (studentId: number, nis: string) => string,
+  createStaffToken?: (user: StaffUserInfo) => string
 ): Promise<StoreResult> {
   const cleanId = String(identifier || '').trim();
   if (!cleanId || !password) {
     return {
       statusCode: 400,
-      body: { success: false, message: 'Username / NIS dan Password wajib diisi.' },
+      body: {
+        success: false,
+        message: 'Username dan Password wajib diisi.',
+      },
     };
   }
 
-  // 1. Check Admin user first (case-insensitive username)
-  const { data: adminUser, error: adminErr } = await supabase
-    .from('users')
-    .select('id, username, password_hash, name, role')
-    .ilike('username', cleanId)
-    .maybeSingle();
-
-  if (adminErr) {
+  // 1. Check Staff user first (Admin / Wali Kelas, by username or full name)
+  const { rows: staffCandidates, errorMessage: staffErr } =
+    await findStaffUsersByIdentifier(cleanId);
+  if (staffErr) {
     return {
       statusCode: 500,
-      body: { success: false, message: `Gagal memeriksa akun: ${adminErr.message}` },
+      body: { success: false, message: `Gagal memeriksa akun: ${staffErr}` },
     };
   }
 
-  if (adminUser && bcrypt.compareSync(password, adminUser.password_hash)) {
+  const matchedStaff = staffCandidates.filter((u) => bcrypt.compareSync(password, u.password_hash));
+
+  if (matchedStaff.length > 1) {
+    return {
+      statusCode: 409,
+      body: {
+        success: false,
+        message:
+          'Ditemukan lebih dari satu akun dengan nama lengkap tersebut. Gunakan Username untuk login.',
+      },
+    };
+  }
+
+  const staffUserRow = matchedStaff[0];
+  if (staffUserRow) {
+    if (staffUserRow.is_active === 0) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: 'Akun Anda sedang dinonaktifkan oleh Administrator Sekolah.',
+        },
+      };
+    }
+
+    const normalizedRole: 'admin' | 'walikelas' =
+      staffUserRow.role === 'walikelas' ? 'walikelas' : 'admin';
+    const assignedClass = staffUserRow.assigned_class
+      ? String(staffUserRow.assigned_class).trim()
+      : null;
+
+    if (normalizedRole === 'walikelas' && !assignedClass) {
+      return {
+        statusCode: 403,
+        body: {
+          success: false,
+          message: 'Akun Wali Kelas belum memiliki kelas binaan. Hubungi Administrator.',
+        },
+      };
+    }
+
+    const safeUser: StaffUserInfo = {
+      id: staffUserRow.id,
+      username: staffUserRow.username,
+      name: staffUserRow.name,
+      role: normalizedRole,
+      assigned_class: assignedClass,
+      is_active: typeof staffUserRow.is_active === 'number' ? staffUserRow.is_active : 1,
+    };
+
+    const token = createStaffToken ? createStaffToken(safeUser) : undefined;
+
     return {
       statusCode: 200,
       body: {
         success: true,
         accountType: 'admin',
-        message: 'Login berhasil! Selamat datang Admin.',
-        user: {
-          id: adminUser.id,
-          username: adminUser.username,
-          name: adminUser.name,
-          role: adminUser.role,
-        },
+        message:
+          normalizedRole === 'walikelas'
+            ? `Login berhasil! Selamat datang, Wali Kelas ${assignedClass}.`
+            : 'Login berhasil! Selamat datang Admin.',
+        token,
+        user: safeUser,
       },
     };
   }
 
-  // 2. Check Student account (by username or NIS)
-  let accountMatch: {
-    id: number;
-    student_id: number;
-    username: string;
-    password_hash: string;
-    is_active: number;
-  } | null = null;
-  let studentWithoutAccount = false;
+  // 2. Check Student account (by username, NIS, or full name)
+  const { accounts: studentAccounts, hasStudentWithoutAccount } =
+    await findStudentAccountsByIdentifier(cleanId);
 
-  const { data: byUsername } = await supabase
-    .from('student_accounts')
-    .select('id, student_id, username, password_hash, is_active')
-    .ilike('username', cleanId)
-    .maybeSingle();
+  const matchedStudents = studentAccounts.filter((acc) =>
+    bcrypt.compareSync(password, acc.password_hash)
+  );
 
-  if (byUsername) {
-    accountMatch = byUsername;
-  } else {
-    const { data: studentByNis } = await supabase
-      .from('students')
-      .select('id')
-      .ilike('nis', cleanId)
-      .maybeSingle();
-
-    if (studentByNis) {
-      const { data: byStudentId } = await supabase
-        .from('student_accounts')
-        .select('id, student_id, username, password_hash, is_active')
-        .eq('student_id', studentByNis.id)
-        .maybeSingle();
-
-      if (byStudentId) {
-        accountMatch = byStudentId;
-      } else {
-        studentWithoutAccount = true;
-      }
-    }
+  if (matchedStudents.length > 1) {
+    return {
+      statusCode: 409,
+      body: {
+        success: false,
+        message:
+          'Ditemukan lebih dari satu siswa dengan nama lengkap tersebut. Gunakan Username atau NIS untuk login.',
+      },
+    };
   }
 
+  const accountMatch = matchedStudents[0];
   if (accountMatch) {
     if (accountMatch.is_active !== 1) {
       return {
@@ -2163,53 +3025,51 @@ export async function supabaseUnifiedLogin(
       };
     }
 
-    if (bcrypt.compareSync(password, accountMatch.password_hash)) {
-      const [{ data: studentRow }, { count: faceCount }] = await Promise.all([
-        supabase
-          .from('students')
-          .select('id, nis, name, gender, class_name, photo_url, phone, address')
-          .eq('id', accountMatch.student_id)
-          .single(),
-        supabase
-          .from('face_data')
-          .select('id', { count: 'exact', head: true })
-          .eq('student_id', accountMatch.student_id),
-      ]);
+    const [{ data: studentRow }, { count: faceCount }] = await Promise.all([
+      supabase
+        .from('students')
+        .select('id, nis, name, gender, class_name, photo_url, phone, address')
+        .eq('id', accountMatch.student_id)
+        .single(),
+      supabase
+        .from('face_data')
+        .select('id', { count: 'exact', head: true })
+        .eq('student_id', accountMatch.student_id),
+    ]);
 
-      if (studentRow) {
-        const token = createStudentToken(studentRow.id, studentRow.nis);
-        const isDefaultPassword = bcrypt.compareSync(
-          DEFAULT_STUDENT_PASSWORD,
-          accountMatch.password_hash
-        );
+    if (studentRow) {
+      const token = createStudentToken(studentRow.id, studentRow.nis);
+      const isDefaultPassword = bcrypt.compareSync(
+        DEFAULT_STUDENT_PASSWORD,
+        accountMatch.password_hash
+      );
 
-        return {
-          statusCode: 200,
-          body: {
-            success: true,
-            accountType: 'siswa',
-            message: `Login berhasil! Selamat datang, ${studentRow.name}.`,
-            token,
-            student: {
-              username: accountMatch.username,
-              id: studentRow.id,
-              nis: studentRow.nis,
-              name: studentRow.name,
-              gender: studentRow.gender,
-              class_name: studentRow.class_name,
-              photo_url: studentRow.photo_url,
-              phone: studentRow.phone,
-              address: studentRow.address,
-              face_samples_count: faceCount || 0,
-              is_default_password: isDefaultPassword,
-            },
+      return {
+        statusCode: 200,
+        body: {
+          success: true,
+          accountType: 'siswa',
+          message: `Login berhasil! Selamat datang, ${studentRow.name}.`,
+          token,
+          student: {
+            username: accountMatch.username,
+            id: studentRow.id,
+            nis: studentRow.nis,
+            name: studentRow.name,
+            gender: studentRow.gender,
+            class_name: studentRow.class_name,
+            photo_url: studentRow.photo_url,
+            phone: studentRow.phone,
+            address: studentRow.address,
+            face_samples_count: faceCount || 0,
+            is_default_password: isDefaultPassword,
           },
-        };
-      }
+        },
+      };
     }
   }
 
-  if (!adminUser && studentWithoutAccount) {
+  if (staffCandidates.length === 0 && hasStudentWithoutAccount) {
     return {
       statusCode: 401,
       body: {
@@ -2223,7 +3083,7 @@ export async function supabaseUnifiedLogin(
     statusCode: 401,
     body: {
       success: false,
-      message: 'Username / NIS atau Password tidak sesuai.',
+      message: 'Username atau Password tidak sesuai.',
     },
   };
 }
@@ -2731,11 +3591,29 @@ export async function supabaseRestoreBackup(rawPayload: unknown): Promise<StoreR
 export async function syncSqliteToSupabase(db: Database.Database): Promise<StoreResult> {
   try {
     const users = db
-      .prepare('SELECT username, password_hash, name, role FROM users')
-      .all() as Array<{ username: string; password_hash: string; name: string; role: string }>;
+      .prepare('SELECT username, password_hash, name, role, assigned_class, is_active FROM users')
+      .all() as Array<{
+        username: string;
+        password_hash: string;
+        name: string;
+        role: string;
+        assigned_class: string | null;
+        is_active: number;
+      }>;
 
     if (users.length > 0) {
-      await supabase.from('users').upsert(users, { onConflict: 'username' });
+      const { error: upsertErr } = await supabase
+        .from('users')
+        .upsert(users, { onConflict: 'username' });
+      if (upsertErr && isMissingUserColumnError(upsertErr)) {
+        const legacyUsers = users.map(({ username, password_hash, name, role }) => ({
+          username,
+          password_hash,
+          name,
+          role,
+        }));
+        await supabase.from('users').upsert(legacyUsers, { onConflict: 'username' });
+      }
     }
 
     const students = db.prepare('SELECT * FROM students ORDER BY id ASC').all();

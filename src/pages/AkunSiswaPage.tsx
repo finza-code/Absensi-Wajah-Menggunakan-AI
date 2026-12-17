@@ -17,15 +17,17 @@ import {
   Users,
   ScanFace,
 } from 'lucide-react';
-import { StudentAccountItem, StudentAccountSummary } from '../types/index.ts';
+import { StudentAccountItem, StudentAccountSummary, User } from '../types/index.ts';
+import { staffFetch } from '../utils/staffApi.ts';
 import { showConfirm, showError, showSuccess } from '../utils/sweetalert.ts';
 
 interface AkunSiswaPageProps {
   initialSearch?: string;
   onOpenDataSiswa?: (searchNis?: string) => void;
+  user?: User | null;
 }
 
-const DEFAULT_STUDENT_PASSWORD = 'absensipintar123';
+const DEFAULT_STUDENT_PASSWORD = '12345678';
 
 function StudentAvatar({
   src,
@@ -70,7 +72,9 @@ function StudentAvatar({
 export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
   initialSearch,
   onOpenDataSiswa,
+  user,
 }) => {
+  const scopedClass = user?.role === 'walikelas' ? (user.assigned_class || '') : '';
   const [accounts, setAccounts] = useState<StudentAccountItem[]>([]);
   const [availableClasses, setAvailableClasses] = useState<string[]>([]);
   const [summary, setSummary] = useState<StudentAccountSummary>({
@@ -82,7 +86,7 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
   });
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState(initialSearch || '');
-  const [selectedClass, setSelectedClass] = useState('Semua Kelas');
+  const [selectedClass, setSelectedClass] = useState(scopedClass || 'Semua Kelas');
   const [statusFilter, setStatusFilter] = useState<'Semua' | 'Aktif' | 'Nonaktif' | 'Belum Ada Akun'>('Semua');
 
   // Modal: Buat Akun untuk Siswa Terdaftar
@@ -110,10 +114,13 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
     try {
       const params = new URLSearchParams();
       if (searchQuery.trim()) params.append('q', searchQuery.trim());
-      if (selectedClass !== 'Semua Kelas') params.append('class_name', selectedClass);
+      const effectiveClass = scopedClass || selectedClass;
+      if (effectiveClass && effectiveClass !== 'Semua Kelas') {
+        params.append('class_name', effectiveClass);
+      }
       if (statusFilter !== 'Semua') params.append('status', statusFilter);
 
-      const res = await fetch(`/api/student-accounts?${params.toString()}`);
+      const res = await staffFetch(`/api/student-accounts?${params.toString()}`);
       const data = await res.json();
       if (data.success) {
         setAccounts(data.accounts || []);
@@ -125,21 +132,27 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, selectedClass, statusFilter]);
+  }, [searchQuery, selectedClass, statusFilter, scopedClass]);
 
   useEffect(() => {
     if (initialSearch !== undefined) {
       setSearchQuery(initialSearch);
-      setSelectedClass('Semua Kelas');
+      setSelectedClass(scopedClass || 'Semua Kelas');
       setStatusFilter('Semua');
     }
-  }, [initialSearch]);
+  }, [initialSearch, scopedClass]);
+
+  useEffect(() => {
+    if (scopedClass) {
+      setSelectedClass(scopedClass);
+    }
+  }, [scopedClass]);
 
   useEffect(() => {
     fetchAccounts();
   }, [fetchAccounts]);
 
-  const classOptions = ['Semua Kelas', ...availableClasses];
+  const classOptions = scopedClass ? [scopedClass] : ['Semua Kelas', ...availableClasses];
 
   const openCreateForExisting = (item: StudentAccountItem) => {
     setCreateForStudent(item);
@@ -166,7 +179,7 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
 
     setSubmittingExisting(true);
     try {
-      const res = await fetch('/api/student-accounts', {
+      const res = await staffFetch('/api/student-accounts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -218,7 +231,7 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
 
     setSubmittingEdit(true);
     try {
-      const res = await fetch(`/api/student-accounts/${editingAccount.account_id}`, {
+      const res = await staffFetch(`/api/student-accounts/${editingAccount.account_id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -247,7 +260,7 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
     if (!item.account_id) return;
     const nextActive = item.is_active !== 1;
     try {
-      const res = await fetch(`/api/student-accounts/${item.account_id}`, {
+      const res = await staffFetch(`/api/student-accounts/${item.account_id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ is_active: nextActive }),
@@ -278,7 +291,7 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
     if (!confirmed) return;
 
     try {
-      const res = await fetch(`/api/student-accounts/${item.account_id}`, {
+      const res = await staffFetch(`/api/student-accounts/${item.account_id}`, {
         method: 'DELETE',
       });
       const data = await res.json();
@@ -303,7 +316,9 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
             <span>Manajemen Akun Login Siswa</span>
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Kelola akun login, reset password, dan status aktivasi akun siswa yang terdaftar. Siswa belum dapat login sebelum akunnya dibuat.
+            {scopedClass
+              ? `Kelola akun login, reset password, dan status aktivasi akun siswa khusus Kelas ${scopedClass}.`
+              : 'Kelola akun login, reset password, dan status aktivasi akun siswa yang terdaftar. Siswa belum dapat login sebelum akunnya dibuat.'}
           </p>
         </div>
       </div>
@@ -315,7 +330,9 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
           <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
             {summary.total_students}
           </p>
-          <p className="text-xs text-slate-400 mt-1">Terdaftar di sekolah</p>
+          <p className="text-xs text-slate-400 mt-1">
+            {scopedClass ? `Terdaftar di Kelas ${scopedClass}` : 'Terdaftar di sekolah'}
+          </p>
         </div>
 
         <div className="p-5 rounded-2xl bg-white border border-slate-200">
@@ -339,7 +356,9 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
           <p className="text-2xl font-bold text-amber-700 font-mono tabular-nums mt-1.5">
             {summary.without_account}
           </p>
-          <p className="text-xs text-slate-400 mt-1">Menunggu dibuatkan Admin</p>
+          <p className="text-xs text-slate-400 mt-1">
+            {scopedClass ? 'Menunggu dibuatkan akun' : 'Menunggu dibuatkan Admin'}
+          </p>
         </div>
       </div>
 
@@ -360,9 +379,10 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
           <div className="flex items-center gap-2">
             <Filter className="w-4 h-4 text-slate-400 shrink-0" />
             <select
-              value={selectedClass}
+              value={scopedClass || selectedClass}
+              disabled={Boolean(scopedClass)}
               onChange={(e) => setSelectedClass(e.target.value)}
-              className="px-3 py-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              className="px-3 py-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 disabled:opacity-80 disabled:cursor-not-allowed"
             >
               {classOptions.map((c) => (
                 <option key={c} value={c}>
@@ -391,12 +411,12 @@ export const AkunSiswaPage: React.FC<AkunSiswaPageProps> = ({
             ))}
           </div>
 
-          {(searchQuery || selectedClass !== 'Semua Kelas' || statusFilter !== 'Semua') && (
+          {(searchQuery || (!scopedClass && selectedClass !== 'Semua Kelas') || statusFilter !== 'Semua') && (
             <button
               type="button"
               onClick={() => {
                 setSearchQuery('');
-                setSelectedClass('Semua Kelas');
+                setSelectedClass(scopedClass || 'Semua Kelas');
                 setStatusFilter('Semua');
               }}
               className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"

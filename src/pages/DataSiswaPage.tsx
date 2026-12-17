@@ -25,7 +25,8 @@ import {
   Download,
   FileUp,
 } from 'lucide-react';
-import { Student, SystemSettings } from '../types/index.ts';
+import { Student, SystemSettings, User } from '../types/index.ts';
+import { staffFetch } from '../utils/staffApi.ts';
 import { showSuccess, showError, showConfirm } from '../utils/sweetalert.ts';
 import {
   exportStudentsToExcel,
@@ -47,9 +48,10 @@ interface DataSiswaPageProps {
   initialSearch?: string;
   onOpenAkunSiswa?: (searchNis?: string) => void;
   settings?: SystemSettings;
+  user?: User | null;
 }
 
-const DEFAULT_STUDENT_PASSWORD = 'absensipintar123';
+const DEFAULT_STUDENT_PASSWORD = '12345678';
 
 function StudentAvatar({
   src,
@@ -95,12 +97,14 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
   initialSearch,
   onOpenAkunSiswa,
   settings,
+  user,
 }) => {
+  const scopedClass = user?.role === 'walikelas' ? (user.assigned_class || '') : '';
   const [students, setStudents] = useState<Student[]>([]);
   const [availableClasses, setAvailableClasses] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState(initialSearch || '');
-  const [selectedClass, setSelectedClass] = useState('Semua Kelas');
+  const [selectedClass, setSelectedClass] = useState(scopedClass || 'Semua Kelas');
 
   // Modals
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -197,9 +201,12 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
     try {
       const params = new URLSearchParams();
       if (searchQuery) params.append('q', searchQuery);
-      if (selectedClass && selectedClass !== 'Semua Kelas') params.append('class_name', selectedClass);
+      const effectiveClass = scopedClass || selectedClass;
+      if (effectiveClass && effectiveClass !== 'Semua Kelas') {
+        params.append('class_name', effectiveClass);
+      }
 
-      const res = await fetch(`/api/students?${params.toString()}`);
+      const res = await staffFetch(`/api/students?${params.toString()}`);
       const data = await res.json();
       if (data.success) {
         setStudents(data.students);
@@ -218,23 +225,29 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
   useEffect(() => {
     if (initialSearch !== undefined) {
       setSearchQuery(initialSearch);
-      setSelectedClass('Semua Kelas');
+      setSelectedClass(scopedClass || 'Semua Kelas');
     }
-  }, [initialSearch]);
+  }, [initialSearch, scopedClass]);
+
+  useEffect(() => {
+    if (scopedClass) {
+      setSelectedClass(scopedClass);
+    }
+  }, [scopedClass]);
 
   useEffect(() => {
     fetchStudents();
-  }, [searchQuery, selectedClass]);
+  }, [searchQuery, selectedClass, scopedClass]);
 
   // Extract unique classes dynamically for filter
-  const classOptions = ['Semua Kelas', ...availableClasses];
+  const classOptions = scopedClass ? [scopedClass] : ['Semua Kelas', ...availableClasses];
 
   // Open Detail
   const handleOpenDetail = async (student: Student) => {
     setSelectedStudent(student);
     setIsDetailModalOpen(true);
     try {
-      const res = await fetch(`/api/students/${student.id}`);
+      const res = await staffFetch(`/api/students/${student.id}`);
       const data = await res.json();
       if (data.success) {
         setSelectedStudent(data.student);
@@ -271,7 +284,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
 
     if (confirmed) {
       try {
-        const res = await fetch(`/api/students/${student.id}`, { method: 'DELETE' });
+        const res = await staffFetch(`/api/students/${student.id}`, { method: 'DELETE' });
         const data = await res.json();
         if (data.success) {
           await showSuccess('Data Berhasil Dihapus', data.message);
@@ -308,10 +321,13 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
         payload.ids = selectedStudentIds;
       } else if (bulkDeleteMode === 'filtered') {
         if (searchQuery) payload.q = searchQuery;
-        if (selectedClass && selectedClass !== 'Semua Kelas') payload.class_name = selectedClass;
+        const effectiveClass = scopedClass || selectedClass;
+        if (effectiveClass && effectiveClass !== 'Semua Kelas') {
+          payload.class_name = effectiveClass;
+        }
       }
 
-      const res = await fetch('/api/students', {
+      const res = await staffFetch('/api/students', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -353,8 +369,11 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
     }
 
     try {
+      const effectiveFormData = scopedClass
+        ? { ...formData, class_name: scopedClass }
+        : formData;
       const payload = {
-        ...formData,
+        ...effectiveFormData,
         descriptors: capturedDescriptors,
         create_account: createAccountWithStudent,
         account_username: createAccountWithStudent ? addAccountData.username.trim() : undefined,
@@ -362,7 +381,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
         account_is_active: addAccountData.is_active,
       };
 
-      const res = await fetch('/api/students', {
+      const res = await staffFetch('/api/students', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -376,7 +395,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
           nis: '',
           name: '',
           gender: 'L',
-          class_name: '',
+          class_name: scopedClass || '',
           photo_url: '',
           phone: '',
           address: '',
@@ -420,7 +439,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
 
     setSubmittingQuickAccount(true);
     try {
-      const res = await fetch('/api/student-accounts', {
+      const res = await staffFetch('/api/student-accounts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -458,10 +477,12 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
     if (!selectedStudent) return;
 
     try {
-      const res = await fetch(`/api/students/${selectedStudent.id}`, {
+      const res = await staffFetch(`/api/students/${selectedStudent.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
+        body: JSON.stringify(
+          scopedClass ? { ...formData, class_name: scopedClass } : formData
+        ),
       });
 
       const data = await res.json();
@@ -613,7 +634,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
 
               if (selectedStudent && isFaceCaptureModalOpen) {
                 try {
-                  const res = await fetch(`/api/students/${selectedStudent.id}/face-samples`, {
+                  const res = await staffFetch(`/api/students/${selectedStudent.id}/face-samples`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -711,7 +732,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
 
             // If in dedicated Face Capture Modal for existing student
             if (selectedStudent && isFaceCaptureModalOpen) {
-              const res = await fetch(`/api/students/${selectedStudent.id}/face-samples`, {
+              const res = await staffFetch(`/api/students/${selectedStudent.id}/face-samples`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -770,7 +791,18 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
         setImportRows([]);
         setImportFileName('');
       } else {
-        setImportRows(parsed);
+        const scopedParsed = scopedClass
+          ? parsed.map((row) =>
+              row.isValid && row.class_name.trim().toLowerCase() !== scopedClass.toLowerCase()
+                ? {
+                    ...row,
+                    isValid: false,
+                    error: `Kelas harus ${scopedClass}`,
+                  }
+                : row
+            )
+          : parsed;
+        setImportRows(scopedParsed);
         setImportFileName(file.name);
       }
     } catch (err: unknown) {
@@ -787,13 +819,18 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
   const handleSubmitImport = async () => {
     const validRows = importRows.filter((r) => r.isValid);
     if (validRows.length === 0) {
-      showError('Tidak Ada Data Valid', 'Perbaiki kolom NIS, Nama, JK (L/P), dan Kelas terlebih dahulu.');
+      showError(
+        'Tidak Ada Data Valid',
+        scopedClass
+          ? `Perbaiki kolom NIS, Nama, JK (L/P), dan pastikan Kelas sesuai dengan ${scopedClass}.`
+          : 'Perbaiki kolom NIS, Nama, JK (L/P), dan Kelas terlebih dahulu.'
+      );
       return;
     }
 
     setIsSubmittingImport(true);
     try {
-      const res = await fetch('/api/students/import', {
+      const res = await staffFetch('/api/students/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -877,7 +914,11 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
             type="button"
             onClick={() => {
               setBulkDeleteMode(
-                selectedStudentIds.length > 0 ? 'selected' : students.length > 0 ? 'filtered' : 'all'
+                selectedStudentIds.length > 0
+                  ? 'selected'
+                  : scopedClass || students.length > 0
+                  ? 'filtered'
+                  : 'all'
               );
               setBulkConfirmText('');
               setIsBulkDeleteModalOpen(true);
@@ -898,7 +939,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                 nis: '',
                 name: '',
                 gender: 'L',
-                class_name: '',
+                class_name: scopedClass || '',
                 photo_url: '',
                 phone: '',
                 address: '',
@@ -934,9 +975,10 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
         <div className="flex items-center gap-2 w-full md:w-auto">
           <Filter className="w-4 h-4 text-slate-400 shrink-0" />
           <select
-            value={selectedClass}
+            value={scopedClass || selectedClass}
+            disabled={Boolean(scopedClass)}
             onChange={(e) => setSelectedClass(e.target.value)}
-            className="w-full md:w-48 px-3 py-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600"
+            className="w-full md:w-48 px-3 py-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-600 disabled:opacity-80 disabled:cursor-not-allowed"
           >
             {classOptions.map((c) => (
               <option key={c} value={c}>
@@ -1208,10 +1250,13 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                   <input
                     type="text"
                     required
-                    value={formData.class_name}
+                    readOnly={Boolean(scopedClass)}
+                    value={scopedClass || formData.class_name}
                     onChange={(e) => setFormData({ ...formData, class_name: e.target.value })}
                     placeholder="Contoh: XII RPL 1"
-                    className="w-full px-3.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    className={`w-full px-3.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
+                      scopedClass ? 'bg-slate-100 text-slate-600 cursor-not-allowed' : ''
+                    }`}
                   />
                 </div>
               </div>
@@ -1230,48 +1275,33 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                    Jenis Kelamin *
-                  </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setFormData({ ...formData, gender: 'L' })}
-                      className={`py-2 text-xs font-bold rounded-xl border ${
-                        formData.gender === 'L'
-                          ? 'bg-emerald-600 text-white border-emerald-600'
-                          : 'bg-slate-50 text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      Laki-laki
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setFormData({ ...formData, gender: 'P' })}
-                      className={`py-2 text-xs font-bold rounded-xl border ${
-                        formData.gender === 'P'
-                          ? 'bg-emerald-600 text-white border-emerald-600'
-                          : 'bg-slate-50 text-slate-700 border-slate-200'
-                      }`}
-                    >
-                      Perempuan
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
-                    Nomor Telepon / WhatsApp
-                  </label>
-                  <input
-                    type="text"
-                    value={formData.phone}
-                    onChange={(e) => setFormData({ ...formData, phone: e.target.value })}
-                    placeholder="08xxxxxxxxxx"
-                    className="w-full px-3.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
-                  />
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  Jenis Kelamin *
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, gender: 'L' })}
+                    className={`py-2 text-xs font-bold rounded-xl border ${
+                      formData.gender === 'L'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Laki-laki
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFormData({ ...formData, gender: 'P' })}
+                    className={`py-2 text-xs font-bold rounded-xl border ${
+                      formData.gender === 'P'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    Perempuan
+                  </button>
                 </div>
               </div>
 
@@ -1541,9 +1571,12 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                   <input
                     type="text"
                     required
-                    value={formData.class_name}
+                    readOnly={Boolean(scopedClass)}
+                    value={scopedClass || formData.class_name}
                     onChange={(e) => setFormData({ ...formData, class_name: e.target.value })}
-                    className="w-full px-3.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none"
+                    className={`w-full px-3.5 py-2 text-xs border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-500 focus:outline-none ${
+                      scopedClass ? 'bg-slate-100 text-slate-600 cursor-not-allowed' : ''
+                    }`}
                   />
                 </div>
               </div>
@@ -1650,7 +1683,7 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
 
             <div className="p-6 space-y-4 text-center">
               <p className="text-xs text-slate-600">
-                Tatap kamera dan <b>kedipkan mata 1x</b> untuk validasi anti-foto. Sampel wajah akan <b>otomatis tersimpan</b> setelah kedipan terdeteksi.
+                Tatap kamera dan <b>kedipkan mata 1x</b> untuk verifikasi keaktifan wajah. Sampel wajah akan <b>otomatis tersimpan</b> setelah kedipan terdeteksi.
               </p>
 
               <div
@@ -2281,29 +2314,31 @@ export const DataSiswaPage: React.FC<DataSiswaPageProps> = ({
                   </div>
                 </label>
 
-                <label
-                  className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
-                    bulkDeleteMode === 'all'
-                      ? 'bg-rose-50/70 border-rose-300'
-                      : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="studentBulkDeleteMode"
-                    checked={bulkDeleteMode === 'all'}
-                    onChange={() => setBulkDeleteMode('all')}
-                    className="mt-0.5 text-rose-600 focus:ring-rose-500"
-                  />
-                  <div className="text-xs">
-                    <span className="font-bold text-rose-800 block">
-                      Hapus Seluruh Data Siswa di Database
-                    </span>
-                    <span className="text-slate-500">
-                      Menghapus semua data siswa, akun login siswa, sampel wajah, dan seluruh riwayat absensi.
-                    </span>
-                  </div>
-                </label>
+                {!scopedClass && (
+                  <label
+                    className={`flex items-start gap-3 p-3.5 rounded-xl border cursor-pointer transition-colors ${
+                      bulkDeleteMode === 'all'
+                        ? 'bg-rose-50/70 border-rose-300'
+                        : 'bg-slate-50 border-slate-200 hover:bg-slate-100/70'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="studentBulkDeleteMode"
+                      checked={bulkDeleteMode === 'all'}
+                      onChange={() => setBulkDeleteMode('all')}
+                      className="mt-0.5 text-rose-600 focus:ring-rose-500"
+                    />
+                    <div className="text-xs">
+                      <span className="font-bold text-rose-800 block">
+                        Hapus Seluruh Data Siswa di Database
+                      </span>
+                      <span className="text-slate-500">
+                        Menghapus semua data siswa, akun login siswa, sampel wajah, dan seluruh riwayat absensi.
+                      </span>
+                    </div>
+                  </label>
+                )}
               </div>
 
               <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2">

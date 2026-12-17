@@ -8,10 +8,12 @@ import { AbsensiPage } from './pages/AbsensiPage.tsx';
 import { AbsensiManualPage } from './pages/AbsensiManualPage.tsx';
 import { DataSiswaPage } from './pages/DataSiswaPage.tsx';
 import { AkunSiswaPage } from './pages/AkunSiswaPage.tsx';
+import { AkunWaliKelasPage } from './pages/AkunWaliKelasPage.tsx';
 import { RekapAbsensiPage } from './pages/RekapAbsensiPage.tsx';
 import { StudentPortalPage } from './pages/StudentPortalPage.tsx';
 import { User, Student, StudentSession, SystemSettings } from './types/index.ts';
 import { initFaceApi, isFaceApiReady } from './utils/faceRecognition.ts';
+import { setStaffToken, setStaffUnauthorizedHandler } from './utils/staffApi.ts';
 
 type WebRoute = 'admin' | 'siswa' | 'login';
 
@@ -38,12 +40,7 @@ export default function App() {
       return 'login';
     }
 
-    // Root path '/': route to active session if any, otherwise prompt login first
-    const hasAdmin = Boolean(localStorage.getItem('presensi_admin_user'));
-    if (hasAdmin) {
-      window.history.replaceState(null, '', '/admin');
-      return 'admin';
-    }
+    // Root path '/': route to active student session if any, otherwise prompt login first
     const hasStudent = Boolean(localStorage.getItem('presensi_student_session'));
     if (hasStudent) {
       window.history.replaceState(null, '', '/siswa');
@@ -53,18 +50,8 @@ export default function App() {
     return 'login';
   });
 
-  // Separate Admin Session (no auto-login; requires login first)
-  const [currentUser, setCurrentUser] = useState<User | null>(() => {
-    const saved = localStorage.getItem('presensi_admin_user');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  });
+  // In-memory Staff (Admin / Wali Kelas) Session (no localStorage token persistence)
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
 
   // Separate Student Session
   const [studentSession, setStudentSession] = useState<StudentSession | null>(() => {
@@ -149,27 +136,46 @@ export default function App() {
   };
 
   useEffect(() => {
+    // Clean up any legacy localStorage staff profile key
+    try {
+      localStorage.removeItem('presensi_admin_user');
+    } catch {
+      // ignore storage errors
+    }
+
     fetchSettings();
     initFaceApi('/models')
       .then(() => setAiReady(true))
       .catch((err) => console.warn('Preloading face-api models failed:', err));
   }, []);
 
-  // Admin auth handlers
+  // Staff (Admin / Wali Kelas) auth handlers
   const handleAdminLoginSuccess = useCallback(
-    (user: User) => {
+    (user: User, token: string) => {
+      setStaffToken(token);
       setCurrentUser(user);
-      localStorage.setItem('presensi_admin_user', JSON.stringify(user));
+      setActiveTab('dashboard');
       navigateTo('/admin');
     },
     [navigateTo]
   );
 
   const handleAdminLogout = useCallback(() => {
+    setStaffToken(null);
     setCurrentUser(null);
-    localStorage.removeItem('presensi_admin_user');
+    setIsSettingsModalOpen(false);
     fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     navigateTo('/login');
+  }, [navigateTo]);
+
+  useEffect(() => {
+    setStaffUnauthorizedHandler(() => {
+      setStaffToken(null);
+      setCurrentUser(null);
+      setIsSettingsModalOpen(false);
+      navigateTo('/login');
+    });
+    return () => setStaffUnauthorizedHandler(null);
   }, [navigateTo]);
 
   // Student auth handlers
@@ -240,6 +246,7 @@ export default function App() {
       <Sidebar
         activeTab={activeTab}
         onTabChange={(tab) => {
+          if (tab === 'wali-kelas' && currentUser?.role !== 'admin') return;
           if (tab === 'siswa') setSiswaSearchFilter('');
           if (tab === 'akun-siswa') setAkunSiswaSearchFilter('');
           setActiveTab(tab);
@@ -247,6 +254,7 @@ export default function App() {
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         isCollapsed={isSidebarCollapsed}
+        user={currentUser}
       />
 
       {/* Main Content Area */}
@@ -263,7 +271,9 @@ export default function App() {
           user={currentUser}
           onLogout={handleAdminLogout}
           settings={settings}
-          onOpenSettings={() => setIsSettingsModalOpen(true)}
+          onOpenSettings={() => {
+            if (currentUser?.role === 'admin') setIsSettingsModalOpen(true);
+          }}
           onOpenRekap={() => setActiveTab('rekap')}
           aiReady={aiReady || isFaceApiReady()}
         />
@@ -273,6 +283,7 @@ export default function App() {
           {activeTab === 'dashboard' && (
             <DashboardPage
               key={`dashboard-${dataRefreshKey}`}
+              user={currentUser}
               onGoToAbsensi={() => setActiveTab('absensi')}
               onGoToRekap={() => setActiveTab('rekap')}
             />
@@ -282,6 +293,7 @@ export default function App() {
             <AbsensiPage
               key={`absensi-${dataRefreshKey}`}
               settings={settings}
+              user={currentUser}
             />
           )}
 
@@ -289,6 +301,7 @@ export default function App() {
             <AbsensiManualPage
               key={`absensi-manual-${dataRefreshKey}`}
               settings={settings}
+              user={currentUser}
             />
           )}
 
@@ -298,6 +311,7 @@ export default function App() {
               initialSearch={siswaSearchFilter}
               onOpenAkunSiswa={handleOpenAkunSiswa}
               settings={settings}
+              user={currentUser}
             />
           )}
 
@@ -306,29 +320,37 @@ export default function App() {
               key={`akun-siswa-${dataRefreshKey}`}
               initialSearch={akunSiswaSearchFilter}
               onOpenDataSiswa={handleOpenDataSiswa}
+              user={currentUser}
             />
+          )}
+
+          {activeTab === 'wali-kelas' && currentUser?.role === 'admin' && (
+            <AkunWaliKelasPage key={`wali-kelas-${dataRefreshKey}`} />
           )}
 
           {activeTab === 'rekap' && (
             <RekapAbsensiPage
               key={`rekap-${dataRefreshKey}`}
               settings={settings}
+              user={currentUser}
             />
           )}
         </main>
       </div>
 
-      {/* Settings Modal */}
-      <SettingsModal
-        isOpen={isSettingsModalOpen}
-        onClose={() => setIsSettingsModalOpen(false)}
-        settings={settings}
-        onSave={(newSettings) => setSettings(newSettings)}
-        onDataRestored={(restoredSettings) => {
-          setSettings(restoredSettings);
-          setDataRefreshKey((k) => k + 1);
-        }}
-      />
+      {/* Settings Modal (Admin Only) */}
+      {currentUser?.role === 'admin' && (
+        <SettingsModal
+          isOpen={isSettingsModalOpen}
+          onClose={() => setIsSettingsModalOpen(false)}
+          settings={settings}
+          onSave={(newSettings) => setSettings(newSettings)}
+          onDataRestored={(restoredSettings) => {
+            setSettings(restoredSettings);
+            setDataRefreshKey((k) => k + 1);
+          }}
+        />
+      )}
     </div>
   );
 }

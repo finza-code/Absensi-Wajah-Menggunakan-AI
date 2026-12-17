@@ -53,6 +53,8 @@ export function initDatabase() {
       password_hash TEXT NOT NULL,
       name TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'admin',
+      assigned_class TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -145,6 +147,15 @@ export function initDatabase() {
   const hasPasswordHash = studentColumns.some((col) => col.name === 'password_hash');
   if (!hasPasswordHash) {
     db.exec('ALTER TABLE students ADD COLUMN password_hash TEXT');
+  }
+
+  // Ensure assigned_class and is_active columns exist on pre-existing users table
+  const userColumns = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
+  if (!userColumns.some((col) => col.name === 'assigned_class')) {
+    db.exec('ALTER TABLE users ADD COLUMN assigned_class TEXT');
+  }
+  if (!userColumns.some((col) => col.name === 'is_active')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1');
   }
 
   // Clear legacy face-capture snapshots previously stored as student profile photos

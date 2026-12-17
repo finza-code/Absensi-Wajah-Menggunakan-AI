@@ -40,7 +40,8 @@ import {
   showUnrecognizedAlert,
   showError
 } from '../utils/sweetalert.ts';
-import { AttendanceRecord, SystemSettings } from '../types/index.ts';
+import { AttendanceRecord, SystemSettings, User } from '../types/index.ts';
+import { staffFetch } from '../utils/staffApi.ts';
 
 interface RegisteredStudentData {
   student_id: number;
@@ -53,9 +54,11 @@ interface RegisteredStudentData {
 
 interface AbsensiPageProps {
   settings: SystemSettings;
+  user?: User | null;
 }
 
-export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
+export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings, user }) => {
+  const scopedClass = user?.role === 'walikelas' ? (user.assigned_class || '') : '';
   const lateCutoffTime = settings.late_cutoff_time || '07:15';
   const todayWibDate = getWIBDateString();
   const todayHoliday = getHolidayInfoForDate(todayWibDate, settings);
@@ -150,7 +153,7 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
 
   const loadRegisteredDescriptors = async () => {
     try {
-      const res = await fetch('/api/students/descriptors');
+      const res = await staffFetch('/api/students/descriptors');
       const data = await res.json();
       if (data.success && Array.isArray(data.data)) {
         setRegisteredStudents(data.data);
@@ -162,7 +165,7 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
 
   const loadRecentAttendances = async () => {
     try {
-      const res = await fetch('/api/attendance/stats/today');
+      const res = await staffFetch('/api/attendance/stats/today');
       const data = await res.json();
       if (data.success && Array.isArray(data.recentAttendances)) {
         setRecentAttendances(data.recentAttendances);
@@ -289,7 +292,7 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
       setIsProcessingAttendance(true);
 
       try {
-        const res = await fetch('/api/attendance', {
+        const res = await staffFetch('/api/attendance', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -498,13 +501,20 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
       {/* Header bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-2xl bg-white border border-slate-200/80 shadow-sm">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-xl font-bold text-slate-900 tracking-tight">
               Pemindai Wajah AI Real-Time
             </h2>
+            {scopedClass && (
+              <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold">
+                Kelas {scopedClass}
+              </span>
+            )}
           </div>
           <p className="text-xs text-slate-500 mt-1">
-            Ikuti 2 tantangan gerakan acak di kamera — sistem anti-video palsu memverifikasi keaktifan wajah dan mencatat absensi otomatis.
+            {scopedClass
+              ? `Pemindai otomatis khusus siswa Kelas ${scopedClass}. Ikuti 2 tantangan gerakan acak di kamera untuk verifikasi keaktifan wajah.`
+              : 'Ikuti 2 tantangan gerakan acak di kamera untuk verifikasi keaktifan wajah dan pencatatan absensi otomatis.'}
           </p>
         </div>
 
@@ -776,14 +786,14 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
             )}
           </div>
 
-          {/* Random Challenge Anti-Spoof Liveness Guidance & Progress */}
+          {/* Random Challenge Liveness Guidance & Progress */}
           {cameraActive && (
             <div className="w-full mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                   <span className="text-xs font-bold text-slate-800">
-                    Verifikasi Anti-Video Palsu (Tantangan Acak)
+                    Verifikasi Keaktifan Wajah (Tantangan Acak)
                   </span>
                 </div>
                 <div className="flex items-center gap-2.5">
@@ -957,7 +967,7 @@ export const AbsensiPage: React.FC<AbsensiPageProps> = ({ settings }) => {
             <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/60 text-xs text-emerald-950 space-y-1.5">
               <div className="flex items-center gap-1.5 font-bold text-emerald-900">
                 <Clock className="w-4 h-4 text-emerald-700" />
-                <span>Ketentuan Presensi Anti-Video Palsu:</span>
+                <span>Ketentuan Presensi Wajah:</span>
               </div>
               <p>
                 • Wajib menyelesaikan <b>2 tantangan gerakan acak</b> (tengok kiri/kanan, kedip 1x, atau kedip 2x) dalam 7 detik per langkah.

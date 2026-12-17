@@ -20,6 +20,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { HolidayEntry, SystemSettings } from '../types/index.ts';
+import { staffFetch } from '../utils/staffApi.ts';
 import { showSuccess, showError, showConfirm } from '../utils/sweetalert.ts';
 import { getWIBDateString } from '../utils/timezone.ts';
 import { INDONESIAN_DAY_OPTIONS, formatIndonesianShortDate } from '../utils/holidays.ts';
@@ -106,7 +107,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const loadSupabaseStatus = async (refresh = true) => {
     setCheckingSupabase(true);
     try {
-      const res = await fetch(`/api/supabase/status${refresh ? '?refresh=1' : ''}`);
+      const res = await staffFetch(`/api/supabase/status${refresh ? '?refresh=1' : ''}`);
       const data = await res.json();
       if (res.ok && data.success && data.status) {
         setSupabaseStatus(data.status);
@@ -160,7 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     setLoading(true);
     try {
-      const res = await fetch('/api/settings', {
+      const res = await staffFetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData),
@@ -257,7 +258,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     e.preventDefault();
     setSavingHolidays(true);
     try {
-      const res = await fetch('/api/settings', {
+      const res = await staffFetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -297,7 +298,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleDownloadBackup = async () => {
     setIsBackingUp(true);
     try {
-      const res = await fetch('/api/backup');
+      const res = await staffFetch('/api/backup');
       const data = await res.json();
       if (!res.ok || !data.success || !data.backup) {
         showError('Backup Gagal', data.message || 'Gagal mengambil data backup dari server.');
@@ -376,7 +377,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     setIsRestoring(true);
     try {
-      const res = await fetch('/api/restore', {
+      const res = await staffFetch('/api/restore', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ backup: parsedBackup }),
@@ -433,7 +434,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
     setSyncingSupabase(true);
     try {
-      const res = await fetch('/api/supabase/sync', { method: 'POST' });
+      const res = await staffFetch('/api/supabase/sync', { method: 'POST' });
       const data = await res.json();
       if (!res.ok || !data.success) {
         showError('Sinkronisasi Gagal', data.message || 'Gagal menyinkronkan data ke Supabase.');

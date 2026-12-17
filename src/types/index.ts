@@ -2,7 +2,20 @@ export interface User {
   id: number;
   username: string;
   name: string;
-  role: 'admin';
+  role: 'admin' | 'walikelas';
+  assigned_class?: string | null;
+  is_active?: number;
+}
+
+export interface WaliKelasAccount {
+  id: number;
+  username: string;
+  name: string;
+  role: 'walikelas';
+  assigned_class: string;
+  is_active: number;
+  created_at?: string;
+  student_count?: number;
 }
 
 export interface StudentSession {
