@@ -145,10 +145,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }`}
             >
               <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/80">
-                Wali Kelas Binaan
+                Wali Kelas
               </p>
               <p className="text-xs font-bold text-white truncate mt-0.5">
-                Kelas {user.assigned_class}
+                {user.assigned_class}
               </p>
             </div>
           )}

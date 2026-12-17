@@ -451,6 +451,21 @@ export async function supabaseListWaliKelas(params: {
   q?: string;
   status?: string;
 }): Promise<StoreResult> {
+  const studentRows = await fetchAllRows<{ class_name: string }>('students', 'class_name');
+  const classCountMap = new Map<string, number>();
+  for (const s of studentRows) {
+    const cls = String(s.class_name || '').trim();
+    if (cls) {
+      classCountMap.set(cls, (classCountMap.get(cls) || 0) + 1);
+    }
+  }
+
+  const availableClasses = Array.from(classCountMap.keys()).sort((a, b) => a.localeCompare(b));
+  const classOptions = availableClasses.map((name) => ({
+    name,
+    student_count: classCountMap.get(name) || 0,
+  }));
+
   const { data: waliRows, error } = await supabase
     .from('users')
     .select('id, username, name, role, assigned_class, is_active, created_at')
@@ -461,26 +476,20 @@ export async function supabaseListWaliKelas(params: {
   if (error) {
     if (isMissingUserColumnError(error)) {
       return {
-        statusCode: 400,
+        statusCode: 200,
         body: {
-          success: false,
-          message:
-            'Kolom assigned_class / is_active belum ada pada tabel users di Supabase. Jalankan query migrasi SQL terlebih dahulu.',
+          success: true,
+          accounts: [],
+          summary: { total: 0, active: 0, inactive: 0, covered_classes: 0 },
+          classes: availableClasses,
+          class_options: classOptions,
+          schema_warning:
+            'Kolom assigned_class / is_active belum ada pada tabel users di Supabase. Jalankan query migrasi SQL di Supabase SQL Editor agar akun Wali Kelas dapat disimpan.',
         },
       };
     }
     return { statusCode: 500, body: { success: false, message: error.message } };
   }
-
-  const studentRows = await fetchAllRows<{ class_name: string }>('students', 'class_name');
-  const classCountMap = new Map<string, number>();
-  for (const s of studentRows) {
-    if (s.class_name) {
-      classCountMap.set(s.class_name, (classCountMap.get(s.class_name) || 0) + 1);
-    }
-  }
-
-  const availableClasses = Array.from(classCountMap.keys()).sort((a, b) => a.localeCompare(b));
 
   const allAccounts = (waliRows || []).map((row) => ({
     id: row.id as number,
@@ -524,6 +533,7 @@ export async function supabaseListWaliKelas(params: {
       accounts,
       summary,
       classes: availableClasses,
+      class_options: classOptions,
     },
   };
 }
@@ -566,6 +576,34 @@ export async function supabaseCreateWaliKelas(body: Record<string, unknown>): Pr
     };
   }
 
+  const studentClasses = await fetchAllRows<{ class_name: string }>('students', 'class_name');
+  const existingClasses = Array.from(
+    new Set(studentClasses.map((s) => String(s.class_name || '').trim()).filter(Boolean))
+  );
+
+  if (existingClasses.length === 0) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: 'Belum ada data kelas siswa. Tambahkan siswa terlebih dahulu di menu Data Siswa.',
+      },
+    };
+  }
+
+  const matchedClass = existingClasses.find(
+    (c) => c.trim().toLowerCase() === cleanClass.toLowerCase()
+  );
+  if (!matchedClass) {
+    return {
+      statusCode: 400,
+      body: {
+        success: false,
+        message: `Kelas "${cleanClass}" belum ada di data siswa saat ini.`,
+      },
+    };
+  }
+
   const passwordHash = bcrypt.hashSync(rawPassword, 10);
   const { data: inserted, error } = await supabase
     .from('users')
@@ -574,7 +612,7 @@ export async function supabaseCreateWaliKelas(body: Record<string, unknown>): Pr
       password_hash: passwordHash,
       name: cleanName,
       role: 'walikelas',
-      assigned_class: cleanClass,
+      assigned_class: matchedClass,
       is_active: isActive,
     })
     .select('id, username, name, role, assigned_class, is_active, created_at')
@@ -596,7 +634,7 @@ export async function supabaseCreateWaliKelas(body: Record<string, unknown>): Pr
     statusCode: 201,
     body: {
       success: true,
-      message: `Akun Wali Kelas untuk ${cleanName} (Kelas ${cleanClass}) berhasil dibuat.`,
+      message: `Akun Wali Kelas untuk ${cleanName} (Kelas ${matchedClass}) berhasil dibuat.`,
       account: inserted,
     },
   };
@@ -631,16 +669,40 @@ export async function supabaseUpdateWaliKelas(
     typeof body.username === 'string' && body.username.trim()
       ? body.username.trim()
       : existing.username;
-  const nextClass =
+  const requestedClass =
     typeof body.assigned_class === 'string' && body.assigned_class.trim()
       ? body.assigned_class.trim()
-      : String(existing.assigned_class || '');
+      : '';
+  let nextClass = requestedClass || String(existing.assigned_class || '');
 
   if (!nextName || !nextUsername || !nextClass) {
     return {
       statusCode: 400,
       body: { success: false, message: 'Nama, Username, dan Kelas Binaan tidak boleh kosong.' },
     };
+  }
+
+  if (
+    requestedClass &&
+    requestedClass.toLowerCase() !== String(existing.assigned_class || '').trim().toLowerCase()
+  ) {
+    const studentClasses = await fetchAllRows<{ class_name: string }>('students', 'class_name');
+    const existingClasses = Array.from(
+      new Set(studentClasses.map((s) => String(s.class_name || '').trim()).filter(Boolean))
+    );
+    const matchedClass = existingClasses.find(
+      (c) => c.trim().toLowerCase() === requestedClass.toLowerCase()
+    );
+    if (!matchedClass) {
+      return {
+        statusCode: 400,
+        body: {
+          success: false,
+          message: `Kelas "${requestedClass}" belum ada di data siswa saat ini.`,
+        },
+      };
+    }
+    nextClass = matchedClass;
   }
 
   if (nextUsername.toLowerCase() !== existing.username.toLowerCase()) {

@@ -774,7 +774,18 @@ apiRouter.get('/wali-kelas', async (req: Request, res: Response): Promise<void> 
     return true;
   });
 
-  res.json({ success: true, accounts, summary, classes: availableClasses });
+  const classOptions = availableClasses.map((name) => ({
+    name,
+    student_count: countMap.get(name) || 0,
+  }));
+
+  res.json({
+    success: true,
+    accounts,
+    summary,
+    classes: availableClasses,
+    class_options: classOptions,
+  });
 });
 
 apiRouter.post('/wali-kelas', async (req: Request, res: Response): Promise<void> => {
@@ -823,13 +834,38 @@ apiRouter.post('/wali-kelas', async (req: Request, res: Response): Promise<void>
     return;
   }
 
+  const existingClasses = (
+    db
+      .prepare("SELECT DISTINCT TRIM(class_name) as class_name FROM students WHERE TRIM(class_name) != ''")
+      .all() as Array<{ class_name: string }>
+  ).map((r) => r.class_name);
+
+  if (existingClasses.length === 0) {
+    res.status(400).json({
+      success: false,
+      message: 'Belum ada data kelas siswa. Tambahkan siswa terlebih dahulu di menu Data Siswa.',
+    });
+    return;
+  }
+
+  const matchedClass = existingClasses.find(
+    (c) => c.trim().toLowerCase() === cleanClass.toLowerCase()
+  );
+  if (!matchedClass) {
+    res.status(400).json({
+      success: false,
+      message: `Kelas "${cleanClass}" belum ada di data siswa saat ini.`,
+    });
+    return;
+  }
+
   const passwordHash = bcrypt.hashSync(rawPassword, 10);
   const info = db
     .prepare(
       `INSERT INTO users (username, password_hash, name, role, assigned_class, is_active)
        VALUES (?, ?, ?, 'walikelas', ?, ?)`
     )
-    .run(cleanUsername, passwordHash, cleanName, cleanClass, isActive);
+    .run(cleanUsername, passwordHash, cleanName, matchedClass, isActive);
 
   const created = db
     .prepare(
@@ -839,7 +875,7 @@ apiRouter.post('/wali-kelas', async (req: Request, res: Response): Promise<void>
 
   res.status(201).json({
     success: true,
-    message: `Akun Wali Kelas untuk ${cleanName} (Kelas ${cleanClass}) berhasil dibuat.`,
+    message: `Akun Wali Kelas untuk ${cleanName} (Kelas ${matchedClass}) berhasil dibuat.`,
     account: created,
   });
 });
@@ -884,10 +920,11 @@ apiRouter.put('/wali-kelas/:id', async (req: Request, res: Response): Promise<vo
     typeof req.body?.username === 'string' && req.body.username.trim()
       ? req.body.username.trim()
       : existing.username;
-  const nextClass =
+  const requestedClass =
     typeof req.body?.assigned_class === 'string' && req.body.assigned_class.trim()
       ? req.body.assigned_class.trim()
-      : String(existing.assigned_class || '');
+      : '';
+  let nextClass = requestedClass || String(existing.assigned_class || '');
 
   if (!nextName || !nextUsername || !nextClass) {
     res.status(400).json({
@@ -895,6 +932,29 @@ apiRouter.put('/wali-kelas/:id', async (req: Request, res: Response): Promise<vo
       message: 'Nama, Username, dan Kelas Binaan tidak boleh kosong.',
     });
     return;
+  }
+
+  if (
+    requestedClass &&
+    requestedClass.toLowerCase() !== String(existing.assigned_class || '').trim().toLowerCase()
+  ) {
+    const existingClasses = (
+      db
+        .prepare("SELECT DISTINCT TRIM(class_name) as class_name FROM students WHERE TRIM(class_name) != ''")
+        .all() as Array<{ class_name: string }>
+    ).map((r) => r.class_name);
+
+    const matchedClass = existingClasses.find(
+      (c) => c.trim().toLowerCase() === requestedClass.toLowerCase()
+    );
+    if (!matchedClass) {
+      res.status(400).json({
+        success: false,
+        message: `Kelas "${requestedClass}" belum ada di data siswa saat ini.`,
+      });
+      return;
+    }
+    nextClass = matchedClass;
   }
 
   if (nextUsername.toLowerCase() !== existing.username.toLowerCase()) {

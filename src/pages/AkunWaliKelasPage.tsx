@@ -27,9 +27,15 @@ interface WaliKelasSummary {
   covered_classes: number;
 }
 
+interface ClassOption {
+  name: string;
+  student_count: number;
+}
+
 export const AkunWaliKelasPage: React.FC = () => {
   const [accounts, setAccounts] = useState<WaliKelasAccount[]>([]);
-  const [availableClasses, setAvailableClasses] = useState<string[]>([]);
+  const [classOptions, setClassOptions] = useState<ClassOption[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [summary, setSummary] = useState<WaliKelasSummary>({
     total: 0,
     active: 0,
@@ -66,6 +72,7 @@ export const AkunWaliKelasPage: React.FC = () => {
 
   const fetchWaliKelas = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const params = new URLSearchParams();
       if (searchQuery.trim()) params.append('q', searchQuery.trim());
@@ -76,10 +83,42 @@ export const AkunWaliKelasPage: React.FC = () => {
       if (res.ok && data.success) {
         setAccounts(data.accounts || []);
         if (data.summary) setSummary(data.summary);
-        if (Array.isArray(data.classes)) setAvailableClasses(data.classes);
+        if (data.schema_warning) {
+          setLoadError(data.schema_warning);
+        }
+        if (Array.isArray(data.class_options)) {
+          setClassOptions(data.class_options);
+        } else if (Array.isArray(data.classes)) {
+          setClassOptions(
+            data.classes.map((cls: string) => ({ name: cls, student_count: 0 }))
+          );
+        }
+      } else {
+        setLoadError(data.message || 'Gagal memuat daftar wali kelas.');
+        // Fallback: load available classes directly from current student data
+        try {
+          const stRes = await staffFetch('/api/students');
+          const stData = await stRes.json();
+          if (stRes.ok && stData.success && Array.isArray(stData.students)) {
+            const countMap = new Map<string, number>();
+            for (const s of stData.students as Array<{ class_name?: string }>) {
+              const cls = String(s.class_name || '').trim();
+              if (cls) {
+                countMap.set(cls, (countMap.get(cls) || 0) + 1);
+              }
+            }
+            const opts = Array.from(countMap.entries())
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([name, student_count]) => ({ name, student_count }));
+            setClassOptions(opts);
+          }
+        } catch {
+          // Ignore fallback errors
+        }
       }
     } catch (err) {
       console.error('Failed to load wali kelas accounts:', err);
+      setLoadError('Tidak dapat terhubung ke server sekolah.');
     } finally {
       setLoading(false);
     }
@@ -88,6 +127,28 @@ export const AkunWaliKelasPage: React.FC = () => {
   useEffect(() => {
     fetchWaliKelas();
   }, [fetchWaliKelas]);
+
+  const refreshClassOptionsFromStudents = useCallback(async () => {
+    try {
+      const stRes = await staffFetch('/api/students');
+      const stData = await stRes.json();
+      if (stRes.ok && stData.success && Array.isArray(stData.students)) {
+        const countMap = new Map<string, number>();
+        for (const s of stData.students as Array<{ class_name?: string }>) {
+          const cls = String(s.class_name || '').trim();
+          if (cls) {
+            countMap.set(cls, (countMap.get(cls) || 0) + 1);
+          }
+        }
+        const opts = Array.from(countMap.entries())
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([name, student_count]) => ({ name, student_count }));
+        setClassOptions(opts);
+      }
+    } catch {
+      // Ignore refresh error
+    }
+  }, []);
 
   const openCreateModal = () => {
     setCreateForm({
@@ -99,6 +160,7 @@ export const AkunWaliKelasPage: React.FC = () => {
     });
     setShowCreatePw(false);
     setIsCreateOpen(true);
+    refreshClassOptionsFromStudents();
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -109,7 +171,7 @@ export const AkunWaliKelasPage: React.FC = () => {
       !createForm.assigned_class.trim() ||
       !createForm.password.trim()
     ) {
-      showError('Validasi Gagal', 'Nama, Username, Kelas Binaan, dan Password wajib diisi.');
+      showError('Validasi Gagal', 'Nama, Username, Kelas, dan Password wajib diisi.');
       return;
     }
     if (createForm.password.trim().length < 4) {
@@ -156,6 +218,7 @@ export const AkunWaliKelasPage: React.FC = () => {
       is_active: item.is_active === 1,
     });
     setShowEditPw(false);
+    refreshClassOptionsFromStudents();
   };
 
   const handleEditSubmit = async (e: React.FormEvent) => {
@@ -163,7 +226,7 @@ export const AkunWaliKelasPage: React.FC = () => {
     if (!editingAccount) return;
 
     if (!editForm.name.trim() || !editForm.username.trim() || !editForm.assigned_class.trim()) {
-      showError('Validasi Gagal', 'Nama, Username, dan Kelas Binaan tidak boleh kosong.');
+      showError('Validasi Gagal', 'Nama, Username, dan Kelas tidak boleh kosong.');
       return;
     }
     if (editForm.password.trim() && editForm.password.trim().length < 4) {
@@ -258,7 +321,7 @@ export const AkunWaliKelasPage: React.FC = () => {
             <span>Manajemen Akun Wali Kelas</span>
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Buat dan kelola akun login wali kelas. Setiap wali kelas otomatis hanya dapat mengelola siswa dan absensi di kelas binaannya masing-masing.
+            Buat dan kelola akun login wali kelas. Setiap wali kelas otomatis hanya dapat mengelola siswa dan absensi di kelasnya masing-masing.
           </p>
         </div>
 
@@ -271,6 +334,18 @@ export const AkunWaliKelasPage: React.FC = () => {
           <span>Tambah Wali Kelas</span>
         </button>
       </div>
+
+      {loadError && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+          <p className="font-semibold">{loadError}</p>
+          {loadError.includes('assigned_class') && (
+            <pre className="p-2.5 rounded-xl bg-white/80 border border-amber-200 font-mono text-[11px] text-slate-800 overflow-x-auto select-all">
+{`ALTER TABLE public.users ADD COLUMN IF NOT EXISTS assigned_class TEXT;
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS is_active INTEGER NOT NULL DEFAULT 1;`}
+            </pre>
+          )}
+        </div>
+      )}
 
       {/* 4 KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -363,7 +438,7 @@ export const AkunWaliKelasPage: React.FC = () => {
                 <th className="py-3 px-4 w-12 text-center">No</th>
                 <th className="py-3 px-4">Nama Wali Kelas</th>
                 <th className="py-3 px-4">Username Login</th>
-                <th className="py-3 px-4">Kelas Binaan</th>
+                <th className="py-3 px-4">Kelas</th>
                 <th className="py-3 px-4">Jumlah Siswa</th>
                 <th className="py-3 px-4">Status Akun</th>
                 <th className="py-3 px-4 text-right">Aksi</th>
@@ -442,7 +517,7 @@ export const AkunWaliKelasPage: React.FC = () => {
                             type="button"
                             onClick={() => openEditModal(item)}
                             className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-                            title="Edit profil, kelas binaan, atau reset password"
+                            title="Edit profil, kelas, atau reset password"
                           >
                             <Edit3 className="w-3.5 h-3.5 text-emerald-700" />
                             <span>Edit / Reset</span>
@@ -528,38 +603,36 @@ export const AkunWaliKelasPage: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Kelas Binaan *
+                  Kelas *
                 </label>
-                <input
-                  type="text"
-                  list="wali-kelas-class-suggestions"
+                <select
                   required
                   value={createForm.assigned_class}
+                  disabled={classOptions.length === 0}
                   onChange={(e) =>
                     setCreateForm({ ...createForm, assigned_class: e.target.value })
                   }
-                  placeholder="Contoh: XI IPA 1"
-                  className="w-full px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none"
-                />
-                {availableClasses.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {availableClasses.map((cls) => (
-                      <button
-                        key={cls}
-                        type="button"
-                        onClick={() =>
-                          setCreateForm((prev) => ({ ...prev, assigned_class: cls }))
-                        }
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
-                          createForm.assigned_class === cls
-                            ? 'bg-emerald-700 text-white border-emerald-700'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        {cls}
-                      </button>
-                    ))}
-                  </div>
+                  className="w-full px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
+                >
+                  <option value="">
+                    {classOptions.length === 0
+                      ? 'Belum ada data kelas siswa'
+                      : '-- Pilih Kelas --'}
+                  </option>
+                  {classOptions.map((cls) => (
+                    <option key={cls.name} value={cls.name}>
+                      {cls.name} ({cls.student_count} siswa)
+                    </option>
+                  ))}
+                </select>
+                {classOptions.length === 0 ? (
+                  <p className="text-[11px] text-amber-700 mt-1.5">
+                    Belum ada data kelas yang ditambahkan. Tambahkan siswa terlebih dahulu di menu Data Siswa.
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Pilihan kelas diambil otomatis dari data kelas siswa yang saat ini terdaftar.
+                  </p>
                 )}
               </div>
 
@@ -667,36 +740,30 @@ export const AkunWaliKelasPage: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Kelas Binaan *
+                  Kelas *
                 </label>
-                <input
-                  type="text"
-                  list="wali-kelas-class-suggestions"
+                <select
                   required
                   value={editForm.assigned_class}
                   onChange={(e) => setEditForm({ ...editForm, assigned_class: e.target.value })}
                   className="w-full px-3.5 py-2 text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:ring-2 focus:ring-emerald-600 focus:bg-white focus:outline-none"
-                />
-                {availableClasses.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {availableClasses.map((cls) => (
-                      <button
-                        key={cls}
-                        type="button"
-                        onClick={() =>
-                          setEditForm((prev) => ({ ...prev, assigned_class: cls }))
-                        }
-                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
-                          editForm.assigned_class === cls
-                            ? 'bg-emerald-700 text-white border-emerald-700'
-                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
-                        }`}
-                      >
-                        {cls}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                >
+                  <option value="">-- Pilih Kelas --</option>
+                  {editingAccount.assigned_class &&
+                    !classOptions.some((c) => c.name === editingAccount.assigned_class) && (
+                      <option value={editingAccount.assigned_class}>
+                        {editingAccount.assigned_class} (0 siswa)
+                      </option>
+                    )}
+                  {classOptions.map((cls) => (
+                    <option key={cls.name} value={cls.name}>
+                      {cls.name} ({cls.student_count} siswa)
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Pilihan kelas diambil otomatis dari data kelas siswa yang saat ini terdaftar.
+                </p>
               </div>
 
               <div>
@@ -752,12 +819,6 @@ export const AkunWaliKelasPage: React.FC = () => {
           </div>
         </div>
       )}
-
-      <datalist id="wali-kelas-class-suggestions">
-        {availableClasses.map((cls) => (
-          <option key={cls} value={cls} />
-        ))}
-      </datalist>
     </div>
   );
 };
